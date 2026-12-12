@@ -12,6 +12,7 @@ struct ScanDetailView: View {
     @State private var errorText: String?
     @State private var confirmDelete = false
     @State private var deleted = false
+    @State private var showPlayback = false
 
     init(record: ScanRecord) {
         self.record = record
@@ -29,8 +30,9 @@ struct ScanDetailView: View {
         Form {
             Section {
                 if hasRecording {
-                    NavigationLink {
-                        PlaybackView(folder: record.folder)
+                    // A button, not a NavigationLink: a link in a Form draws a chevron over the picture.
+                    Button {
+                        showPlayback = true
                     } label: {
                         ScanPreview(record: record)
                             .overlay {
@@ -119,6 +121,9 @@ struct ScanDetailView: View {
         .scrollContentBackground(.hidden)
         .background(Theme.background.ignoresSafeArea())
         .navigationBarTitleDisplayMode(.inline)
+        .navigationDestination(isPresented: $showPlayback) {
+            PlaybackView(folder: record.folder)
+        }
         .sheet(item: $shareItem) { item in
             ShareSheet(items: [item.url])
         }
