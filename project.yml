@@ -61,6 +61,4 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dk.erik.rawscan.watchkitapp
-        TARGETED_DEVICE_FAMILY: "4"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-        SKIP_INSTALL: YES
