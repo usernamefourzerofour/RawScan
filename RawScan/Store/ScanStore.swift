@@ -33,10 +33,30 @@ final class ScanStore: ObservableObject {
         let records: [ScanRecord] = folders.compactMap { folder in
             let url = folder.appendingPathComponent("scan.json")
             guard let data = try? Data(contentsOf: url),
-                  let metadata = try? decoder.decode(ScanMetadata.self, from: data) else { return nil }
+                  var metadata = try? decoder.decode(ScanMetadata.self, from: data) else { return nil }
+            if let short = Self.shortName(forOldDefault: metadata) {
+                metadata.name = short
+                try? write(metadata, to: folder)
+            }
             return ScanRecord(metadata: metadata, folder: folder)
         }
         scans = records.sorted { $0.metadata.createdAt > $1.metadata.createdAt }
+    }
+
+    /// Short default name, e.g. "LiDAR mesh 16:58". The date is shown next to it in the list.
+    static func defaultName(mode: ScanMode, date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.dateStyle = .none
+        formatter.timeStyle = .short
+        return "\(mode.shortTitle) \(formatter.string(from: date))"
+    }
+
+    /// Builds before 7 named scans like "TrueDepth object 12 Dec 2026 at 10:57". Returns the short name for
+    /// such an unchanged old default name, or nil for any other name (including names the user typed).
+    static func shortName(forOldDefault metadata: ScanMetadata) -> String? {
+        let year = String(Calendar.current.component(.year, from: metadata.createdAt))
+        guard metadata.name.hasPrefix(metadata.mode.title + " "), metadata.name.contains(year) else { return nil }
+        return defaultName(mode: metadata.mode, date: metadata.createdAt)
     }
 
     // MARK: - Writing
@@ -55,11 +75,7 @@ final class ScanStore: ObservableObject {
     /// Writes `scan.json` and `README.txt` for a finished capture and reloads the list.
     @discardableResult
     func finish(_ result: CaptureResult) throws -> ScanRecord {
-        // Short default name, e.g. "LiDAR mesh 16:58". The date is shown next to it in the list.
-        let formatter = DateFormatter()
-        formatter.dateStyle = .none
-        formatter.timeStyle = .short
-        let name = "\(result.mode.shortTitle) \(formatter.string(from: result.startedAt))"
+        let name = Self.defaultName(mode: result.mode, date: result.startedAt)
 
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
         let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"

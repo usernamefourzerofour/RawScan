@@ -131,7 +131,7 @@ struct ScanRow: View {
         HStack(spacing: 14) {
             ScanThumbnail(record: record, size: 56)
             VStack(alignment: .leading, spacing: 3) {
-                Text(displayName)
+                Text(record.metadata.name)
                     .font(.body.weight(.semibold))
                     .foregroundStyle(Theme.text)
                     .lineLimit(1)
@@ -146,18 +146,6 @@ struct ScanRow: View {
         }
         .padding(14)
         .contentShape(Rectangle())
-    }
-
-    /// Older scans got long default names such as "LiDAR mesh 12 Dec 2026 at 16:58". Those are shown in the
-    /// short form; names the user typed are shown as they are.
-    private var displayName: String {
-        let metadata = record.metadata
-        let year = String(Calendar.current.component(.year, from: metadata.createdAt))
-        guard metadata.name.hasPrefix(metadata.mode.title + " "), metadata.name.contains(year) else {
-            return metadata.name
-        }
-        let time = metadata.createdAt.formatted(date: .omitted, time: .shortened)
-        return "\(metadata.mode.shortTitle) \(time)"
     }
 
     /// Duration and, for newer scans, the light used, e.g. "1:18 · torch". The mode is already in the name.
