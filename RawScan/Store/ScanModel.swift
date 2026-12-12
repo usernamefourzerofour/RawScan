@@ -43,8 +43,8 @@ enum ScanMode: String, Codable, CaseIterable, Identifiable {
     /// What the mode records, in a few words.
     var specs: String {
         switch self {
-        case .lidarMesh: return String(localized: "mesh · photos · depth · up to 5 m")
-        case .roomPlan: return String(localized: "RoomPlan · walls and furniture")
+        case .lidarMesh: return String(localized: "mesh · photos · depth")
+        case .roomPlan: return String(localized: "walls · doors · furniture")
         case .trueDepth: return String(localized: "front camera · 20–50 cm")
         }
     }

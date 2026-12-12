@@ -46,10 +46,8 @@ struct ContentView: View {
     private var newScan: some View {
         VStack(alignment: .leading, spacing: 12) {
             SectionLabel("New scan")
-            ModeCard(mode: .lidarMesh, large: true) { activeMode = .lidarMesh }
-            HStack(spacing: 12) {
-                ModeCard(mode: .roomPlan, large: false) { activeMode = .roomPlan }
-                ModeCard(mode: .trueDepth, large: false) { activeMode = .trueDepth }
+            ForEach(ScanMode.allCases) { mode in
+                ModeCard(mode: mode) { activeMode = mode }
             }
         }
     }
@@ -87,60 +85,42 @@ struct ContentView: View {
     }
 }
 
-/// A capture mode as a tappable card. The first mode is shown large.
+/// A capture mode as a tappable card. All three modes look the same.
 struct ModeCard: View {
     let mode: ScanMode
-    let large: Bool
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
-            Group {
-                if large {
-                    HStack(spacing: 16) {
-                        icon(size: 30)
-                        text
-                        Spacer(minLength: 0)
-                        Image(systemName: "chevron.right")
-                            .font(.headline)
-                            .foregroundStyle(Theme.accent)
-                    }
-                } else {
-                    VStack(alignment: .leading, spacing: 10) {
-                        icon(size: 24)
-                        text
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+            HStack(spacing: 16) {
+                Image(systemName: mode.systemImage)
+                    .font(.system(size: 26))
+                    .foregroundStyle(Theme.accent)
+                    .frame(width: 36)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(mode.shortTitle)
+                        .font(.system(size: 20, weight: .bold))
+                        .foregroundStyle(Theme.text)
+                    Text(mode.isSupported ? mode.specs : String(localized: "Not supported on this device"))
+                        .font(Theme.mono(12))
+                        .foregroundStyle(Theme.secondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
                 }
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right")
+                    .font(.headline)
+                    .foregroundStyle(Theme.accent)
             }
-            .padding(large ? 18 : 16)
+            .padding(18)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Theme.surface, in: RoundedRectangle(cornerRadius: 18))
             .overlay(RoundedRectangle(cornerRadius: 18)
-                .strokeBorder(large && mode.isSupported ? Theme.accent : Theme.line, lineWidth: 1))
+                .strokeBorder(mode.isSupported ? Theme.accent : Theme.line, lineWidth: 1))
             .opacity(mode.isSupported ? 1 : 0.45)
         }
         .buttonStyle(.plain)
         .disabled(!mode.isSupported)
-    }
-
-    private func icon(size: CGFloat) -> some View {
-        Image(systemName: mode.systemImage)
-            .font(.system(size: size))
-            .foregroundStyle(large ? Theme.accent : Theme.text)
-    }
-
-    private var text: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(mode.shortTitle)
-                .font(.system(size: large ? 20 : 17, weight: .bold))
-                .foregroundStyle(Theme.text)
-            Text(mode.isSupported ? mode.specs : String(localized: "Not supported on this device"))
-                .font(Theme.mono(large ? 12 : 11))
-                .foregroundStyle(Theme.secondary)
-                .multilineTextAlignment(.leading)
-                .fixedSize(horizontal: false, vertical: true)
-        }
     }
 }
 
