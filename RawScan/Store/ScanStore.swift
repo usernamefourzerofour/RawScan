@@ -55,10 +55,11 @@ final class ScanStore: ObservableObject {
     /// Writes `scan.json` and `README.txt` for a finished capture and reloads the list.
     @discardableResult
     func finish(_ result: CaptureResult) throws -> ScanRecord {
+        // Short default name, e.g. "LiDAR mesh 16:58". The date is shown next to it in the list.
         let formatter = DateFormatter()
-        formatter.dateStyle = .medium
+        formatter.dateStyle = .none
         formatter.timeStyle = .short
-        let name = "\(result.mode.title) \(formatter.string(from: result.startedAt))"
+        let name = "\(result.mode.shortTitle) \(formatter.string(from: result.startedAt))"
 
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
         let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"

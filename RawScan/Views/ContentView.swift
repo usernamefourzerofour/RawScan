@@ -135,7 +135,7 @@ struct ScanRow: View {
                 .frame(width: 48, height: 48)
                 .background(Theme.background, in: RoundedRectangle(cornerRadius: 12))
             VStack(alignment: .leading, spacing: 3) {
-                Text(record.metadata.name)
+                Text(displayName)
                     .font(.body.weight(.semibold))
                     .foregroundStyle(Theme.text)
                     .lineLimit(1)
@@ -150,6 +150,15 @@ struct ScanRow: View {
         }
         .padding(14)
         .contentShape(Rectangle())
+    }
+
+    /// Older scans got long default names such as "LiDAR mesh 12 Dec 2026 at 16:58". Those are shown in the
+    /// short form; names the user typed are shown as they are.
+    private var displayName: String {
+        let metadata = record.metadata
+        guard metadata.name.hasPrefix(metadata.mode.title + " ") else { return metadata.name }
+        let time = metadata.createdAt.formatted(date: .omitted, time: .shortened)
+        return "\(metadata.mode.shortTitle) \(time)"
     }
 
     static func duration(_ seconds: TimeInterval) -> String {
