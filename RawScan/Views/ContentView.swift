@@ -156,7 +156,10 @@ struct ScanRow: View {
     /// short form; names the user typed are shown as they are.
     private var displayName: String {
         let metadata = record.metadata
-        guard metadata.name.hasPrefix(metadata.mode.title + " ") else { return metadata.name }
+        let year = String(Calendar.current.component(.year, from: metadata.createdAt))
+        guard metadata.name.hasPrefix(metadata.mode.title + " "), metadata.name.contains(year) else {
+            return metadata.name
+        }
         let time = metadata.createdAt.formatted(date: .omitted, time: .shortened)
         return "\(metadata.mode.shortTitle) \(time)"
     }
