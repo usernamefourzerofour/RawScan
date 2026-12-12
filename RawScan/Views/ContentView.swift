@@ -129,11 +129,7 @@ struct ScanRow: View {
 
     var body: some View {
         HStack(spacing: 14) {
-            Image(systemName: record.metadata.mode.systemImage)
-                .font(.title3)
-                .foregroundStyle(Theme.accent)
-                .frame(width: 48, height: 48)
-                .background(Theme.background, in: RoundedRectangle(cornerRadius: 12))
+            ScanThumbnail(record: record, size: 56)
             VStack(alignment: .leading, spacing: 3) {
                 Text(displayName)
                     .font(.body.weight(.semibold))

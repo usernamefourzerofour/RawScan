@@ -222,7 +222,8 @@ struct TrueDepthCaptureScreen: View {
     let onCancel: () -> Void
     let onError: (String) -> Void
 
-    @State private var seconds = 20
+    /// Recording length in seconds; 0 means "until stopped". Remembered between recordings.
+    @AppStorage("trueDepthSeconds") private var seconds = 20
     @State private var countdown: Int?
     @State private var remaining = 0
     @State private var timer: Timer?
@@ -272,14 +273,28 @@ struct TrueDepthCaptureScreen: View {
                         Text("Put the phone down with the screen facing the object, 20–50 cm away, and turn the object slowly. A sound marks start and stop.")
                             .font(.footnote)
                             .multilineTextAlignment(.center)
-                        Stepper("Record for \(seconds) s", value: $seconds, in: 5...120, step: 5)
+                        HStack {
+                            Text("Length")
+                            Spacer()
+                            Picker("Length", selection: $seconds) {
+                                ForEach([10, 20, 30, 60, 120, 300], id: \.self) { value in
+                                    Text(Self.lengthLabel(value)).tag(value)
+                                }
+                                Text("Until I stop").tag(0)
+                            }
+                            .pickerStyle(.menu)
+                        }
                         Toggle("Screen as lamp (white, full brightness)", isOn: $screenLamp)
                         RecordButton(isRecording: false) { startCountdown() }
                             .disabled(countdown != nil)
                     case .recording:
                         HStack {
                             StatValue(label: "Frames", value: "\(recorder.frameCount)")
-                            StatValue(label: "Left", value: "\(remaining) s")
+                            if seconds == 0 {
+                                StatValue(label: "Time", value: "\(remaining) s")
+                            } else {
+                                StatValue(label: "Left", value: "\(remaining) s")
+                            }
                             StatValue(label: "Light", value: lampWasUsed ? String(localized: "screen") : String(localized: "ambient"))
                         }
                         RecordButton(isRecording: true) { finish() }
@@ -323,11 +338,13 @@ struct TrueDepthCaptureScreen: View {
                 state.detail = "\(countdown)"
             } else {
                 state.phase = .ready
-                state.detail = String(localized: "Record for \(seconds) s")
+                state.detail = seconds == 0 ? String(localized: "Until stopped") : String(localized: "Record for \(seconds) s")
             }
         case .recording:
             state.phase = .recording
-            state.detail = String(localized: "Frames: \(recorder.frameCount) · \(remaining) s left")
+            state.detail = seconds == 0
+                ? String(localized: "Frames: \(recorder.frameCount) · \(remaining) s")
+                : String(localized: "Frames: \(recorder.frameCount) · \(remaining) s left")
         case .finishing:
             state.phase = .saving
         case .failed(let message):
@@ -370,14 +387,19 @@ struct TrueDepthCaptureScreen: View {
 
     private func startRecording() {
         AudioServicesPlaySystemSound(1113) // begin
+        // Counts down to 0 with a fixed length, or counts up when recording until stopped.
         remaining = seconds
         recordStart = Date()
         lampWasUsed = false
         if screenLamp { setLamp(true) }
         recorder.record()
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in
-            remaining -= 1
-            if remaining <= 0 { finish() }
+            if seconds == 0 {
+                remaining += 1
+            } else {
+                remaining -= 1
+                if remaining <= 0 { finish() }
+            }
         }
     }
 
@@ -395,6 +417,10 @@ struct TrueDepthCaptureScreen: View {
             case .failure(let error): onError(error.localizedDescription)
             }
         }
+    }
+
+    static func lengthLabel(_ seconds: Int) -> String {
+        seconds < 60 ? String(localized: "\(seconds) s") : String(localized: "\(seconds / 60) min")
     }
 
     private func stopTimer() {
