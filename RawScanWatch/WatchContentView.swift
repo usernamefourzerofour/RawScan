@@ -5,8 +5,17 @@ struct WatchContentView: View {
     @EnvironmentObject private var link: PhoneLink
 
     var body: some View {
-        if !link.reachable {
-            message(systemImage: "iphone", text: "Open RawScan on your iPhone.")
+        if !link.isConnected {
+            VStack(spacing: 6) {
+                message(systemImage: "iphone", text: "Open RawScan on your iPhone.")
+                if let error = link.lastError {
+                    Text(error)
+                        .font(.system(size: 11))
+                        .multilineTextAlignment(.center)
+                        .foregroundStyle(.secondary)
+                }
+                Button("Try again") { link.ping() }
+            }
         } else if link.state.phase == .idle {
             message(systemImage: "viewfinder",
                     text: "Open LiDAR mesh or TrueDepth object on the iPhone to see the camera here.")

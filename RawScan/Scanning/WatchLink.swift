@@ -23,6 +23,8 @@ final class WatchLink: NSObject, WCSessionDelegate {
     private var previewInFlight = false
     private var lastPreviewTime: CFTimeInterval = 0
     private var lastState = WatchState.idle
+    /// When the watch last said hello. The watch is treated as reachable for a few seconds after that.
+    private var lastHelloTime: CFTimeInterval = -100
 
     private var session: WCSession? { WCSession.isSupported() ? WCSession.default : nil }
 
@@ -37,15 +39,26 @@ final class WatchLink: NSObject, WCSessionDelegate {
         return _previewKind
     }
 
+    private var currentState: WatchState {
+        lock.lock(); defer { lock.unlock() }
+        return lastState
+    }
+
+    private var watchIsListening: Bool {
+        guard let session, session.activationState == .activated else { return false }
+        lock.lock(); defer { lock.unlock() }
+        return session.isReachable || CACurrentMediaTime() - lastHelloTime < 5
+    }
+
     /// True when the watch app is open and ready for the next preview. Cheap; safe on any queue.
     var wantsPreview: Bool {
-        guard let session, session.activationState == .activated, session.isReachable else { return false }
+        guard watchIsListening else { return false }
         lock.lock(); defer { lock.unlock() }
         return !previewInFlight && CACurrentMediaTime() - lastPreviewTime >= Self.previewInterval
     }
 
     func sendPreview(_ jpeg: Data) {
-        guard let session, session.isReachable else { return }
+        guard let session, watchIsListening else { return }
         lock.lock()
         previewInFlight = true
         lastPreviewTime = CACurrentMediaTime()
@@ -61,11 +74,11 @@ final class WatchLink: NSObject, WCSessionDelegate {
 
     /// Sends the capture state. Call on the main queue whenever it changes.
     func send(state: WatchState) {
-        lastState = state
+        lock.lock(); lastState = state; lock.unlock()
         guard let session, session.activationState == .activated,
               let data = try? JSONEncoder().encode(state) else { return }
         try? session.updateApplicationContext([WatchKeys.state: data])
-        if session.isReachable {
+        if watchIsListening {
             session.sendMessage([WatchKeys.state: data], replyHandler: nil, errorHandler: nil)
         }
     }
@@ -74,7 +87,7 @@ final class WatchLink: NSObject, WCSessionDelegate {
 
     func session(_ session: WCSession, activationDidCompleteWith activationState: WCSessionActivationState,
                  error: Error?) {
-        DispatchQueue.main.async { self.send(state: self.lastState) }
+        DispatchQueue.main.async { self.send(state: self.currentState) }
     }
 
     func sessionDidBecomeInactive(_ session: WCSession) {}
@@ -84,12 +97,31 @@ final class WatchLink: NSObject, WCSessionDelegate {
     }
 
     func sessionReachabilityDidChange(_ session: WCSession) {
-        DispatchQueue.main.async { self.send(state: self.lastState) }
+        DispatchQueue.main.async { self.send(state: self.currentState) }
+    }
+
+    func session(_ session: WCSession, didReceiveMessage message: [String: Any],
+                 replyHandler: @escaping ([String: Any]) -> Void) {
+        handle(message)
+        lock.lock(); let state = lastState; lock.unlock()
+        let data = (try? JSONEncoder().encode(state)) ?? Data()
+        replyHandler([WatchKeys.state: data])
     }
 
     func session(_ session: WCSession, didReceiveMessage message: [String: Any]) {
+        handle(message)
+    }
+
+    private func handle(_ message: [String: Any]) {
         guard let raw = message[WatchKeys.command] as? String, let command = WatchCommand(rawValue: raw) else { return }
         switch command {
+        case .hello:
+            lock.lock()
+            lastHelloTime = CACurrentMediaTime()
+            if let kind = (message[WatchKeys.preview] as? String).flatMap(WatchPreviewKind.init(rawValue:)) {
+                _previewKind = kind
+            }
+            lock.unlock()
         case .showColor:
             lock.lock(); _previewKind = .color; lock.unlock()
         case .showDepth:

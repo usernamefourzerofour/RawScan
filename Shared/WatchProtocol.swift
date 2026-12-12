@@ -22,6 +22,9 @@ struct WatchState: Codable, Equatable {
 
 /// Commands from the watch to the phone.
 enum WatchCommand: String, Codable {
+    /// Sent by the watch every couple of seconds with a reply handler. The phone replies with its state, which
+    /// is how the watch knows it is connected (`isReachable` alone is not reliable). It also wakes the phone app.
+    case hello
     case record, stop, toggleTorch, showColor, showDepth
 }
 
@@ -35,4 +38,6 @@ enum WatchKeys {
     static let state = "state"
     /// Message key for a `WatchCommand` raw value.
     static let command = "command"
+    /// Message key for a `WatchPreviewKind` raw value, sent with `hello`.
+    static let preview = "preview"
 }
