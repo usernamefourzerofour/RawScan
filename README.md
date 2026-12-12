@@ -68,6 +68,11 @@ open RawScan.xcodeproj
 The Xcode project and `Info.plist` are generated from `project.yml` and are not checked in.
 Scanning needs a real device; the simulator has no LiDAR or TrueDepth camera.
 
+## Credits
+
+Watch screenshot sample: one frame of `freiburg1_desk` from the TUM RGB-D dataset, CC BY 4.0
+(https://cvg.cit.tum.de/data/datasets/rgbd-dataset).
+
 ## Licence
 
 MIT – see [LICENSE](LICENSE).
