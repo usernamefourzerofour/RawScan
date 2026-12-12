@@ -13,7 +13,7 @@ enum ScanReadme {
 
     Captured with RawScan (https://github.com/usernamefourzerofour/RawScan), an iPhone app that saves
     raw 3D capture data with as little processing on the phone as possible. Processing, cleaning,
-    merging and measuring are meant to happen afterwards, e.g. by an AI agent.
+    merging and measuring are meant to happen afterwards, e.g. on a computer.
 
     Start with scan.json: mode, date, duration, device, notes from the user (often reference
     measurements taken with a tape measure; use them to check scale), the list of files and stats.

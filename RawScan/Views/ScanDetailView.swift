@@ -29,7 +29,7 @@ struct ScanDetailView: View {
                 TextEditor(text: $notes)
                     .frame(minHeight: 100)
             } header: {
-                Text("Notes for the agent")
+                Text("Notes")
             } footer: {
                 Text("E.g. which room this is, and a few reference measurements from a tape measure (\"door width 0.82 m\"). Saved in scan.json.")
             }

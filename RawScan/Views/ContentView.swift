@@ -47,7 +47,7 @@ struct ContentView: View {
                 } header: {
                     Text("Scans")
                 } footer: {
-                    Text("Scans stay on this iPhone. Export a scan as a ZIP to hand it to an AI agent. They are also in the Files app under On My iPhone › RawScan.")
+                    Text("Scans stay on this iPhone. Export a scan as a ZIP to open it on a computer or share it. They are also in the Files app under On My iPhone › RawScan.")
                 }
             }
             .navigationTitle("RawScan")
