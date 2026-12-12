@@ -36,14 +36,51 @@ struct ScanThumbnail: View {
     }
 }
 
+/// A large preview at the top of a scan's detail screen, made the same way as the list thumbnail.
+struct ScanPreview: View {
+    let record: ScanRecord
+
+    @State private var image: UIImage?
+    @State private var loaded = false
+
+    var body: some View {
+        ZStack {
+            Theme.surface
+            if let image {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFit()
+            } else if loaded {
+                VStack(spacing: 8) {
+                    Image(systemName: record.metadata.mode.systemImage)
+                        .font(.system(size: 40))
+                    Text("No preview").font(Theme.mono(12))
+                }
+                .foregroundStyle(Theme.accent)
+            } else {
+                ProgressView()
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: 320)
+        .clipShape(RoundedRectangle(cornerRadius: 18))
+        .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(Theme.line, lineWidth: 1))
+        .task(id: record.folder) {
+            image = await ThumbnailLoader.shared.thumbnail(for: record, pixelSize: 640)
+            loaded = true
+        }
+        .accessibilityHidden(true)
+    }
+}
+
 final class ThumbnailLoader {
     static let shared = ThumbnailLoader()
 
-    private let cache = NSCache<NSURL, UIImage>()
+    private let cache = NSCache<NSString, UIImage>()
     private let queue = DispatchQueue(label: "dk.erik.rawscan.thumbnails", qos: .utility)
 
     func thumbnail(for record: ScanRecord, pixelSize: CGFloat) async -> UIImage? {
-        let key = record.folder as NSURL
+        let key = "\(record.folder.path)#\(Int(pixelSize))" as NSString
         if let cached = cache.object(forKey: key) { return cached }
 
         let image: UIImage?
