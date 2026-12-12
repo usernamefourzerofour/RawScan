@@ -131,7 +131,7 @@ struct ScanRow: View {
         HStack(spacing: 14) {
             Image(systemName: record.metadata.mode.systemImage)
                 .font(.title3)
-                .foregroundStyle(record.metadata.mode == .lidarMesh ? Theme.accent : Theme.text)
+                .foregroundStyle(Theme.accent)
                 .frame(width: 48, height: 48)
                 .background(Theme.background, in: RoundedRectangle(cornerRadius: 12))
             VStack(alignment: .leading, spacing: 3) {
@@ -139,7 +139,7 @@ struct ScanRow: View {
                     .font(.body.weight(.semibold))
                     .foregroundStyle(Theme.text)
                     .lineLimit(1)
-                Text("\(record.metadata.mode.shortTitle) · \(Self.duration(record.metadata.durationSeconds))")
+                Text(subtitle)
                     .font(Theme.mono(12))
                     .foregroundStyle(Theme.secondary)
             }
@@ -162,6 +162,13 @@ struct ScanRow: View {
         }
         let time = metadata.createdAt.formatted(date: .omitted, time: .shortened)
         return "\(metadata.mode.shortTitle) \(time)"
+    }
+
+    /// Duration and, for newer scans, the light used, e.g. "1:18 · torch". The mode is already in the name.
+    private var subtitle: String {
+        let duration = Self.duration(record.metadata.durationSeconds)
+        guard let lighting = record.metadata.lighting else { return duration }
+        return "\(duration) · \(lighting)"
     }
 
     static func duration(_ seconds: TimeInterval) -> String {
