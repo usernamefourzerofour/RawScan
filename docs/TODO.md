@@ -6,7 +6,7 @@
 - [x] RoomPlan capture → `room.usdz`, `room.json`, `roomData.json`
 - [x] TrueDepth capture → `calibration.json`, `frames.jsonl`, `frames/`
 - [x] Scan list, notes for the agent, ZIP export, Files app access
-- [ ] First build on NoMac and fix compile errors
+- [x] First build on NoMac (built and archived with no compile errors)
 - [ ] Test all three modes on a real iPhone (TestFlight)
 
 ## Later
