@@ -34,7 +34,6 @@ targets:
         # Scans are visible in the Files app (On My iPhone › RawScan).
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true
-        UIRequiredDeviceCapabilities: [arkit]
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
     settings:
       base:
