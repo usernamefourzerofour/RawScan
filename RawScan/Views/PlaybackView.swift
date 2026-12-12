@@ -174,20 +174,31 @@ struct PlaybackView: View {
                     VStack(alignment: .leading, spacing: 16) {
                         cameraSection
                         if model.hasDepth { depthSection }
-                        controls
                     }
                     .padding()
                 }
+                // The controls stay at the bottom of the screen, so play is always in reach.
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    controls
+                        .padding(.horizontal)
+                        .padding(.vertical, 10)
+                        .background(Self.background.opacity(0.95))
+                }
             }
         }
-        .background(Color(red: 0.07, green: 0.09, blue: 0.11))
+        .background(Self.background)
         .foregroundStyle(.white)
+        .toolbarBackground(Self.background, for: .navigationBar)
+        .toolbarBackground(.visible, for: .navigationBar)
+        .toolbarColorScheme(.dark, for: .navigationBar)
         .navigationTitle("Playback")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { if model.isLoading { model.load() } }
         .onDisappear { model.pause() }
         .onChange(of: model.index) { probe = nil }
     }
+
+    private static let background = Color(red: 0.07, green: 0.09, blue: 0.11)
 
     private var aspect: CGFloat {
         guard let size = model.image?.size, size.height > 0 else { return 4 / 3 }
