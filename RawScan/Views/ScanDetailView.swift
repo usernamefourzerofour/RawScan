@@ -12,6 +12,7 @@ struct ScanDetailView: View {
     @State private var errorText: String?
     @State private var confirmDelete = false
     @State private var deleted = false
+    @State private var showPlayback = false
 
     init(record: ScanRecord) {
         self.record = record
@@ -19,8 +20,38 @@ struct ScanDetailView: View {
         _notes = State(initialValue: record.metadata.notes)
     }
 
+    /// LiDAR with photos and TrueDepth scans can be played back.
+    private var hasRecording: Bool {
+        record.metadata.mode != .roomPlan
+            && FileManager.default.fileExists(atPath: record.folder.appendingPathComponent("frames.jsonl").path)
+    }
+
     var body: some View {
         Form {
+            Section {
+                if hasRecording {
+                    // A button, not a NavigationLink: a link in a Form draws a chevron over the picture.
+                    Button {
+                        showPlayback = true
+                    } label: {
+                        ScanPreview(record: record)
+                            .overlay {
+                                Image(systemName: "play.fill")
+                                    .font(.title2)
+                                    .foregroundStyle(Theme.background)
+                                    .frame(width: 56, height: 56)
+                                    .background(Theme.accent, in: Circle())
+                            }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(Text("Play recording"))
+                } else {
+                    ScanPreview(record: record)
+                }
+            }
+            .listRowInsets(EdgeInsets())
+            .listRowBackground(Color.clear)
+
             Section("Name") {
                 TextField("Name", text: $name)
             }
@@ -29,7 +60,7 @@ struct ScanDetailView: View {
                 TextEditor(text: $notes)
                     .frame(minHeight: 100)
             } header: {
-                Text("Notes for the agent")
+                Text("Notes")
             } footer: {
                 Text("E.g. which room this is, and a few reference measurements from a tape measure (\"door width 0.82 m\"). Saved in scan.json.")
             }
@@ -77,7 +108,12 @@ struct ScanDetailView: View {
             }
         }
         .navigationTitle(name)
+        .scrollContentBackground(.hidden)
+        .background(Theme.background.ignoresSafeArea())
         .navigationBarTitleDisplayMode(.inline)
+        .navigationDestination(isPresented: $showPlayback) {
+            PlaybackView(folder: record.folder)
+        }
         .sheet(item: $shareItem) { item in
             ShareSheet(items: [item.url])
         }

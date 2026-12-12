@@ -6,7 +6,9 @@
 - [x] RoomPlan capture → `room.usdz`, `room.json`, `roomData.json`
 - [x] TrueDepth capture → `calibration.json`, `frames.jsonl`, `frames/`
 - [x] Scan list, notes for the agent, ZIP export, Files app access
-- [ ] First build on NoMac and fix compile errors
+- [x] First build on NoMac (built and archived with no compile errors)
+- [x] Playback of LiDAR keyframes and TrueDepth frames (colour + colour-mapped depth)
+- [x] Apple Watch live viewer (preview, record/stop, torch) – works on a real watch (build 5)
 - [ ] Test all three modes on a real iPhone (TestFlight)
 
 ## Later

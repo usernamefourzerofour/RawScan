@@ -13,10 +13,13 @@ enum ScanReadme {
 
     Captured with RawScan (https://github.com/usernamefourzerofour/RawScan), an iPhone app that saves
     raw 3D capture data with as little processing on the phone as possible. Processing, cleaning,
-    merging and measuring are meant to happen afterwards, e.g. by an AI agent.
+    merging and measuring are meant to happen afterwards, e.g. on a computer.
 
     Start with scan.json: mode, date, duration, device, notes from the user (often reference
     measurements taken with a tape measure; use them to check scale), the list of files and stats.
+    "lighting" says what light the app added: "ambient" (none), "torch" (the rear flash LED, at
+    least part of the time; it moves with the phone) or "screen" (a white screen lit the object
+    from the front). It affects the colour images only, not the depth.
 
     Conventions
     - Units: meters, seconds.
@@ -40,8 +43,8 @@ enum ScanReadme {
               "g seat", "g window", "g door", "g none"). Vertex normals are included ("f a//a b//b c//c").
 
             World coordinate system (ARKit): right-handed, Y points up (against gravity), origin and
-            heading are where the phone was when the session started. -Z is roughly the direction the
-            phone was facing at the start.
+            heading are where the phone was when recording started. -Z is roughly the direction the
+            phone was facing when recording started.
 
             frames.jsonl (only if keyframes were captured)
               One JSON object per keyframe (about one per second):

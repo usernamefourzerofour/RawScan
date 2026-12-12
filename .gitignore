@@ -10,6 +10,7 @@ xcuserdata/
 *.xcodeproj
 *.xcworkspace
 RawScan/Info.plist
+RawScanWatch/Info.plist
 *.entitlements
 
 # Build output

@@ -174,11 +174,12 @@ final class TrueDepthRecorder: NSObject, ObservableObject, AVCaptureDataOutputSy
 
     func dataOutputSynchronizer(_ synchronizer: AVCaptureDataOutputSynchronizer,
                                 didOutput synchronizedDataCollection: AVCaptureSynchronizedDataCollection) {
-        guard isRecording,
-              let syncedDepth = synchronizedDataCollection.synchronizedData(for: depthOutput) as? AVCaptureSynchronizedDepthData,
+        guard let syncedDepth = synchronizedDataCollection.synchronizedData(for: depthOutput) as? AVCaptureSynchronizedDepthData,
               let syncedVideo = synchronizedDataCollection.synchronizedData(for: videoOutput) as? AVCaptureSynchronizedSampleBufferData,
               !syncedDepth.depthDataWasDropped, !syncedVideo.sampleBufferWasDropped,
               let colorBuffer = CMSampleBufferGetImageBuffer(syncedVideo.sampleBuffer) else { return }
+        sendWatchPreview(color: colorBuffer, depth: syncedDepth.depthData)
+        guard isRecording else { return }
 
         let timestamp = syncedDepth.timestamp.seconds
         guard timestamp - lastFrameTime >= frameInterval else { return }
@@ -230,6 +231,23 @@ final class TrueDepthRecorder: NSObject, ObservableObject, AVCaptureDataOutputSy
         }
         framesWriter?.append(line)
         DispatchQueue.main.async { self.frameCount = index }
+    }
+
+    /// A small preview for the Apple Watch live viewer; never saved. The front camera's images are shown
+    /// mirrored and upright for a phone in portrait.
+    private func sendWatchPreview(color: CVPixelBuffer, depth: AVDepthData) {
+        let link = WatchLink.shared
+        guard link.wantsPreview else { return }
+        let data: Data?
+        switch link.previewKind {
+        case .color:
+            data = WatchPreview.color(from: color, orientation: .leftMirrored)
+        case .depth:
+            let float32 = depth.depthDataType == kCVPixelFormatType_DepthFloat32
+                ? depth : depth.converting(toDepthDataType: kCVPixelFormatType_DepthFloat32)
+            data = WatchPreview.depth(from: float32.depthDataMap, orientation: .leftMirrored)
+        }
+        if let data { link.sendPreview(data) }
     }
 
     private struct CalibrationFile: Encodable {
