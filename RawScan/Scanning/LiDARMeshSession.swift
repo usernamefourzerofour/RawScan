@@ -31,9 +31,30 @@ final class LiDARMeshSession: NSObject, ObservableObject, ARSessionDelegate {
         arView.renderOptions.insert(.disableMotionBlur)
     }
 
-    /// Starts tracking and meshing (the mesh is shown as a wireframe). Recording of keyframes starts with `record()`.
+    /// Starts the camera and world tracking only. No mesh is built before `record()`, so everything in
+    /// `mesh.obj` was captured during the recording.
     func startPreview() {
+        arView.session.run(makeConfiguration(meshing: false), options: [.resetTracking, .removeExistingAnchors])
+    }
+
+    /// Restarts the session with scene reconstruction: tracking and the mesh start from zero here, so the
+    /// world origin is where the phone is when recording starts.
+    func record() {
+        startedAt = Date()
+        lastKeyframeTime = 0
+        if captureKeyframes {
+            try? FileManager.default.createDirectory(at: folder.appendingPathComponent("keyframes"),
+                                                     withIntermediateDirectories: true)
+            framesWriter = JSONLinesWriter(url: folder.appendingPathComponent("frames.jsonl"), queue: ioQueue)
+        }
+        arView.session.run(makeConfiguration(meshing: true), options: [.resetTracking, .removeExistingAnchors])
+        state = .recording
+    }
+
+    private func makeConfiguration(meshing: Bool) -> ARWorldTrackingConfiguration {
         let configuration = ARWorldTrackingConfiguration()
+        configuration.environmentTexturing = .none
+        guard meshing else { return configuration }
         if ARWorldTrackingConfiguration.supportsSceneReconstruction(.meshWithClassification) {
             configuration.sceneReconstruction = .meshWithClassification
         } else {
@@ -42,18 +63,7 @@ final class LiDARMeshSession: NSObject, ObservableObject, ARSessionDelegate {
         if ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth) {
             configuration.frameSemantics.insert(.sceneDepth)
         }
-        configuration.environmentTexturing = .none
-        arView.session.run(configuration, options: [.resetTracking, .removeExistingAnchors])
-    }
-
-    func record() {
-        startedAt = Date()
-        if captureKeyframes {
-            try? FileManager.default.createDirectory(at: folder.appendingPathComponent("keyframes"),
-                                                     withIntermediateDirectories: true)
-            framesWriter = JSONLinesWriter(url: folder.appendingPathComponent("frames.jsonl"), queue: ioQueue)
-        }
-        state = .recording
+        return configuration
     }
 
     func cancel() {
@@ -86,7 +96,7 @@ final class LiDARMeshSession: NSObject, ObservableObject, ARSessionDelegate {
                     mode: .lidarMesh,
                     startedAt: startedAt,
                     duration: duration,
-                    coordinateSystem: "ARKit world: right-handed, Y up (gravity), origin at session start, meters",
+                    coordinateSystem: "ARKit world: right-handed, Y up (gravity), origin where recording started, meters",
                     files: files,
                     stats: ["meshAnchors": stats.anchors, "vertices": stats.vertices,
                             "faces": stats.faces, "keyframes": keyframes]

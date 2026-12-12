@@ -40,8 +40,8 @@ enum ScanReadme {
               "g seat", "g window", "g door", "g none"). Vertex normals are included ("f a//a b//b c//c").
 
             World coordinate system (ARKit): right-handed, Y points up (against gravity), origin and
-            heading are where the phone was when the session started. -Z is roughly the direction the
-            phone was facing at the start.
+            heading are where the phone was when recording started. -Z is roughly the direction the
+            phone was facing when recording started.
 
             frames.jsonl (only if keyframes were captured)
               One JSON object per keyframe (about one per second):
