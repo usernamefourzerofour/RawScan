@@ -65,16 +65,6 @@ struct ScanDetailView: View {
                 Text("E.g. which room this is, and a few reference measurements from a tape measure (\"door width 0.82 m\"). Saved in scan.json.")
             }
 
-            if hasRecording {
-                Section {
-                    NavigationLink {
-                        PlaybackView(folder: record.folder)
-                    } label: {
-                        Label("Play recording", systemImage: "play.rectangle")
-                    }
-                }
-            }
-
             Section("Details") {
                 LabeledContent("Mode", value: record.metadata.mode.title)
                 LabeledContent("Captured") {
