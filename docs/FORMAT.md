@@ -1,0 +1,106 @@
+# RawScan output format
+
+Each scan is a folder `Documents/Scans/<yyyyMMdd-HHmmss>-<mode>/` (exported as a ZIP of that folder).
+The app writes the same text as `README.txt` into every scan, so an agent can read a ZIP on its own.
+Source of truth: `RawScan/Store/ScanReadme.swift` (keep this file in sync).
+
+## scan.json
+
+```json
+{
+  "formatVersion": 1,
+  "id": "UUID",
+  "name": "LiDAR mesh 12 Dec 2026 at 09:30",
+  "mode": "lidarMesh | roomPlan | trueDepth",
+  "createdAt": "2026-12-12T08:30:00Z",
+  "durationSeconds": 95,
+  "notes": "Free text from the user, e.g. reference measurements",
+  "units": "meters",
+  "coordinateSystem": "Human-readable description of the coordinate system",
+  "device": { "model": "iPhone16,1", "systemName": "iOS", "systemVersion": "18.2" },
+  "appVersion": "0.1 (1)",
+  "files": [ { "path": "mesh.obj", "description": "..." } ],
+  "stats": { "vertices": 123456, "faces": 234567 }
+}
+```
+
+```text
+RawScan scan folder
+===================
+
+Captured with RawScan (https://github.com/usernamefourzerofour/RawScan), an iPhone app that saves
+raw 3D capture data with as little processing on the phone as possible. Processing, cleaning,
+merging and measuring are meant to happen afterwards, e.g. by an AI agent.
+
+Start with scan.json: mode, date, duration, device, notes from the user (often reference
+measurements taken with a tape measure; use them to check scale), the list of files and stats.
+
+Conventions
+- Units: meters, seconds.
+- Matrices in JSON are row-major arrays (m[row][col] flattened row by row).
+- Binary depth files: little-endian Float32, one value per pixel in meters, row-major, top-left
+  first, no header. Width and height are in the matching JSON line. 0 or NaN = no measurement.
+- Images are in the camera sensor's native landscape orientation, not rotated or mirrored.
+```
+
+```text
+Mode: lidarMesh (ARKit scene reconstruction, LiDAR)
+---------------------------------------------------
+mesh.obj
+  Raw ARKit mesh, transformed to world coordinates, nothing merged, simplified or cleaned.
+  One object per ARKit mesh anchor ("o anchor_N"). Anchors can overlap slightly at their edges.
+  Faces are grouped by ARKit classification ("g wall", "g floor", "g ceiling", "g table",
+  "g seat", "g window", "g door", "g none"). Vertex normals are included ("f a//a b//b c//c").
+
+World coordinate system (ARKit): right-handed, Y points up (against gravity), origin and
+heading are where the phone was when the session started. -Z is roughly the direction the
+phone was facing at the start.
+
+frames.jsonl (only if keyframes were captured)
+  One JSON object per keyframe (about one per second):
+  index, timestamp, image, depth, confidence, imageWidth, imageHeight, depthWidth,
+  depthHeight, intrinsics (3x3, pixels, for the full-size image), cameraTransform
+  (4x4, camera-to-world; ARKit camera space: +X right, +Y up, -Z forward in landscape-right
+  sensor orientation), trackingState.
+keyframes/image_NNNNNN.jpg      Colour image from the wide camera.
+keyframes/depth_NNNNNN.bin      LiDAR depth map (Float32, meters), lower resolution than the image.
+                                Scale intrinsics by depthWidth / imageWidth to use them for depth.
+keyframes/confidence_NNNNNN.bin LiDAR confidence, UInt8 per pixel: 0 low, 1 medium, 2 high.
+```
+
+```text
+Mode: roomPlan (Apple RoomPlan)
+-------------------------------
+room.usdz      Parametric model from RoomPlan: walls, doors, windows, openings and objects as boxes.
+room.json      Apple's CapturedRoom encoded as JSON (Codable). Each surface/object has
+               "dimensions" (meters), "transform" (4x4 simd matrix in Apple's own Codable
+               encoding, NOT the row-major convention above; check the order), category and
+               confidence.
+roomData.json  Apple's CapturedRoomData: the raw, unprocessed capture data, encoded as JSON.
+               Can be re-processed later with RoomBuilder on an Apple device.
+
+Note: RoomPlan always does its own processing on the device to produce room.usdz/room.json.
+roomData.json is the closest thing to raw data that RoomPlan offers.
+```
+
+```text
+Mode: trueDepth (front TrueDepth camera)
+----------------------------------------
+No mesh is built on the phone. To build one, fuse the depth frames (e.g. TSDF fusion with
+ICP registration between frames). The object was usually turned in front of a phone that
+stood still, or the phone was moved around the object; the attitude in each frame tells which.
+
+calibration.json
+  intrinsicMatrix (3x3, pixels, valid for intrinsicMatrixReferenceDimensions),
+  intrinsicMatrixReferenceDimensions, extrinsicMatrix (3x4), pixelSize (mm),
+  lensDistortionCenter, lensDistortionLookupTable, inverseLensDistortionLookupTable.
+  Scale the intrinsics to the depth and colour resolutions given in frames.jsonl.
+
+frames.jsonl
+  One JSON object per captured frame: index, timestamp, color, depth, colorWidth,
+  colorHeight, depthWidth, depthHeight, depthDataQuality ("high"/"low"),
+  depthDataAccuracy ("absolute"/"relative"), attitude (quaternion x, y, z, w of the phone
+  from Core Motion, reference frame xArbitraryZVertical), gravity (x, y, z in g).
+frames/color_NNNNNN.jpg   Colour image, registered to the depth map.
+frames/depth_NNNNNN.bin   Depth (Float32, meters). Unfiltered: holes are kept as 0/NaN.
+```
