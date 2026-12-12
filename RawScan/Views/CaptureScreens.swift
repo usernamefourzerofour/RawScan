@@ -43,8 +43,17 @@ struct LiDARCaptureScreen: View {
                 VStack(spacing: 12) {
                     switch session.state {
                     case .ready:
-                        Toggle("Save keyframes (images + depth)", isOn: $saveKeyframes)
-                            .padding(.horizontal)
+                        Toggle(isOn: $saveKeyframes) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Also save photos and depth")
+                                (saveKeyframes
+                                    ? Text("A photo and a depth map about once a second, next to the 3D mesh. Needed for playback.")
+                                    : Text("Only the 3D mesh is saved. Smaller files, but no photos and no playback."))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .padding(.horizontal)
                         Text("Move slowly. Walk along walls and look at the floor and ceiling now and then.")
                             .font(.footnote)
                             .multilineTextAlignment(.center)
