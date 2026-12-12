@@ -17,6 +17,14 @@ computer or by an agent, where there is more power and the raw data is still int
 Requires an iPhone with LiDAR (iPhone 12 Pro or later Pro models) for the LiDAR and RoomPlan modes, and Face ID
 for TrueDepth.
 
+## Viewing
+
+- **Playback**: open a LiDAR or TrueDepth scan and tap *Play recording* to play the colour images and the
+  depth maps (near is yellow, far is purple, black is no measurement). Tap the depth image to read a distance.
+- **Apple Watch live viewer**: open RawScan on the watch while a LiDAR or TrueDepth capture screen is open on
+  the phone. It shows a small camera or depth preview and can start and stop the recording (and the torch).
+  Handy in TrueDepth mode, where the phone's screen faces the object. Previews are never saved.
+
 ## Output format
 
 Every scan is a folder (and a ZIP when exported) with:

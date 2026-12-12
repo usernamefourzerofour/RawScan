@@ -54,14 +54,15 @@ final class LiDARMeshSession: NSObject, ObservableObject, ARSessionDelegate {
     private func makeConfiguration(meshing: Bool) -> ARWorldTrackingConfiguration {
         let configuration = ARWorldTrackingConfiguration()
         configuration.environmentTexturing = .none
+        // Scene depth also during the preview, for the Apple Watch live viewer. It is only saved while recording.
+        if ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth) {
+            configuration.frameSemantics.insert(.sceneDepth)
+        }
         guard meshing else { return configuration }
         if ARWorldTrackingConfiguration.supportsSceneReconstruction(.meshWithClassification) {
             configuration.sceneReconstruction = .meshWithClassification
         } else {
             configuration.sceneReconstruction = .mesh
-        }
-        if ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth) {
-            configuration.frameSemantics.insert(.sceneDepth)
         }
         return configuration
     }
@@ -114,7 +115,9 @@ final class LiDARMeshSession: NSObject, ObservableObject, ARSessionDelegate {
     // MARK: - ARSessionDelegate (main queue)
 
     func session(_ session: ARSession, didUpdate frame: ARFrame) {
-        meshAnchorCount = frame.anchors.reduce(0) { $0 + ($1 is ARMeshAnchor ? 1 : 0) }
+        let anchors = frame.anchors.reduce(0) { $0 + ($1 is ARMeshAnchor ? 1 : 0) }
+        if anchors != meshAnchorCount { meshAnchorCount = anchors }
+        sendWatchPreview(frame)
         guard state == .recording, captureKeyframes,
               frame.timestamp - lastKeyframeTime >= keyframeInterval,
               case .normal = frame.camera.trackingState else { return }
@@ -141,6 +144,20 @@ final class LiDARMeshSession: NSObject, ObservableObject, ARSessionDelegate {
 
     func session(_ session: ARSession, didFailWithError error: Error) {
         state = .failed(error.localizedDescription)
+    }
+
+    // MARK: - Apple Watch preview
+
+    private func sendWatchPreview(_ frame: ARFrame) {
+        let link = WatchLink.shared
+        guard link.wantsPreview else { return }
+        // Rendered right away so the frame is not retained. The back camera's images are landscape-right.
+        let data: Data?
+        switch link.previewKind {
+        case .color: data = WatchPreview.color(from: frame.capturedImage, orientation: .right)
+        case .depth: data = frame.sceneDepth.flatMap { WatchPreview.depth(from: $0.depthMap, orientation: .right) }
+        }
+        if let data { link.sendPreview(data) }
     }
 
     // MARK: - Keyframes

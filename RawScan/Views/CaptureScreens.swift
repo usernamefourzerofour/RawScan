@@ -48,26 +48,11 @@ struct LiDARCaptureScreen: View {
                         Text("Move slowly. Walk along walls and look at the floor and ceiling now and then.")
                             .font(.footnote)
                             .multilineTextAlignment(.center)
-                        RecordButton(isRecording: false) {
-                            session.captureKeyframes = saveKeyframes
-                            torch.markRecordingStart()
-                            session.record()
-                        }
+                        RecordButton(isRecording: false) { startRecording() }
                     case .recording:
                         Text("Mesh pieces: \(session.meshAnchorCount) · Keyframes: \(session.keyframeCount)")
                             .font(.footnote.monospacedDigit())
-                        RecordButton(isRecording: true) {
-                            let lighting = torch.lighting
-                            torch.setOn(false)
-                            session.finish { result in
-                                switch result {
-                                case .success(var capture):
-                                    capture.lighting = lighting
-                                    onFinish(capture)
-                                case .failure(let error): onError(error.localizedDescription)
-                                }
-                            }
-                        }
+                        RecordButton(isRecording: true) { stopRecording() }
                     case .exporting:
                         ProgressView("Saving mesh…")
                     case .failed(let message):
@@ -80,8 +65,61 @@ struct LiDARCaptureScreen: View {
                 .padding()
             }
         }
-        .onAppear { session.startPreview() }
-        .onDisappear { torch.setOn(false) }
+        .onAppear {
+            session.startPreview()
+            WatchLink.shared.onCommand = { command in
+                switch command {
+                case .record: if session.state == .ready { startRecording() }
+                case .stop: if session.state == .recording { stopRecording() }
+                case .toggleTorch: torch.toggle()
+                default: break
+                }
+            }
+            WatchLink.shared.send(state: watchState)
+        }
+        .onChange(of: watchState) { WatchLink.shared.send(state: watchState) }
+        .onDisappear {
+            torch.setOn(false)
+            WatchLink.shared.onCommand = nil
+            WatchLink.shared.send(state: .idle)
+        }
+    }
+
+    private func startRecording() {
+        session.captureKeyframes = saveKeyframes
+        torch.markRecordingStart()
+        session.record()
+    }
+
+    private func stopRecording() {
+        let lighting = torch.lighting
+        torch.setOn(false)
+        session.finish { result in
+            switch result {
+            case .success(var capture):
+                capture.lighting = lighting
+                onFinish(capture)
+            case .failure(let error): onError(error.localizedDescription)
+            }
+        }
+    }
+
+    private var watchState: WatchState {
+        var state = WatchState(title: ScanMode.lidarMesh.title, torchAvailable: torch.isAvailable, torchOn: torch.isOn)
+        switch session.state {
+        case .ready:
+            state.phase = .ready
+            state.detail = session.trackingText
+        case .recording:
+            state.phase = .recording
+            state.detail = String(localized: "Mesh pieces: \(session.meshAnchorCount) · Keyframes: \(session.keyframeCount)")
+        case .exporting:
+            state.phase = .saving
+        case .failed(let message):
+            state.phase = .failed
+            state.detail = message
+        }
+        return state
     }
 }
 
@@ -239,11 +277,47 @@ struct TrueDepthCaptureScreen: View {
                 .padding()
             }
         }
-        .onAppear { recorder.configure() }
+        .onAppear {
+            recorder.configure()
+            WatchLink.shared.onCommand = { command in
+                switch command {
+                case .record: if recorder.state == .ready && countdown == nil { startCountdown() }
+                case .stop: finish()
+                default: break
+                }
+            }
+            WatchLink.shared.send(state: watchState)
+        }
+        .onChange(of: watchState) { WatchLink.shared.send(state: watchState) }
         .onDisappear {
             stopTimer()
             setLamp(false)
+            WatchLink.shared.onCommand = nil
+            WatchLink.shared.send(state: .idle)
         }
+    }
+
+    private var watchState: WatchState {
+        var state = WatchState(title: ScanMode.trueDepth.title)
+        switch recorder.state {
+        case .ready:
+            if let countdown {
+                state.phase = .countdown
+                state.detail = "\(countdown)"
+            } else {
+                state.phase = .ready
+                state.detail = String(localized: "Record for \(seconds) s")
+            }
+        case .recording:
+            state.phase = .recording
+            state.detail = String(localized: "Frames: \(recorder.frameCount) · \(remaining) s left")
+        case .finishing:
+            state.phase = .saving
+        case .failed(let message):
+            state.phase = .failed
+            state.detail = message
+        }
+        return state
     }
 
     /// Turns the screen into a white lamp at full brightness, and back. Also keeps the screen from locking.
