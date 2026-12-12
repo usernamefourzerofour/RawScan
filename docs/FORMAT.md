@@ -8,7 +8,7 @@ Source of truth: `RawScan/Store/ScanReadme.swift` (keep this file in sync).
 
 ```json
 {
-  "formatVersion": 1,
+  "formatVersion": 2,
   "id": "UUID",
   "name": "LiDAR mesh 12 Dec 2026 at 09:30",
   "mode": "lidarMesh | roomPlan | trueDepth",
@@ -17,12 +17,27 @@ Source of truth: `RawScan/Store/ScanReadme.swift` (keep this file in sync).
   "notes": "Free text from the user, e.g. reference measurements",
   "units": "meters",
   "coordinateSystem": "Human-readable description of the coordinate system",
+  "lighting": "ambient | torch | screen",
   "device": { "model": "iPhone16,1", "systemName": "iOS", "systemVersion": "18.2" },
   "appVersion": "0.1 (1)",
   "files": [ { "path": "mesh.obj", "description": "..." } ],
   "stats": { "vertices": 123456, "faces": 234567 }
 }
 ```
+
+`lighting` is the light the app added during the recording:
+
+- `ambient`: none, only the light in the room.
+- `torch`: the rear flash LED was on for at least part of the recording (LiDAR mesh and RoomPlan). The light
+  moves with the phone, so colours and highlights change between keyframes.
+- `screen`: the screen was white at full brightness and lit the object from the front (TrueDepth).
+
+None of these change the depth data: LiDAR and TrueDepth measure with their own infrared light.
+
+### Format versions
+
+- 1: first version.
+- 2: adds `lighting` to `scan.json`. Version 1 scans have no `lighting` field.
 
 ```text
 RawScan scan folder
@@ -34,6 +49,9 @@ merging and measuring are meant to happen afterwards, e.g. by an AI agent.
 
 Start with scan.json: mode, date, duration, device, notes from the user (often reference
 measurements taken with a tape measure; use them to check scale), the list of files and stats.
+"lighting" says what light the app added: "ambient" (none), "torch" (the rear flash LED, at
+least part of the time; it moves with the phone) or "screen" (a white screen lit the object
+from the front). It affects the colour images only, not the depth.
 
 Conventions
 - Units: meters, seconds.

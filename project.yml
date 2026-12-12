@@ -6,7 +6,7 @@ options:
 settings:
   base:
     MARKETING_VERSION: "0.1"
-    CURRENT_PROJECT_VERSION: "2"
+    CURRENT_PROJECT_VERSION: "3"
     # Swift 5 language mode for v1; move to Swift 6 strict concurrency later.
     SWIFT_VERSION: "5.0"
     # English only for v1, but all strings go through the String Catalog so languages can be added later.

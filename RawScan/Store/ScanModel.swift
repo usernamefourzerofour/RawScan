@@ -77,7 +77,8 @@ struct DeviceInfo: Codable, Hashable {
 
 /// Written as `scan.json` in every scan folder. This is the entry point for an agent.
 struct ScanMetadata: Codable, Hashable {
-    var formatVersion: Int = 1
+    /// 2: adds `lighting`. Version 1 scans have no `lighting` field.
+    var formatVersion: Int = 2
     var id: UUID
     var name: String
     var mode: ScanMode
@@ -87,6 +88,9 @@ struct ScanMetadata: Codable, Hashable {
     var notes: String
     var units: String = "meters"
     var coordinateSystem: String
+    /// Light added by the app during the recording: "ambient" (none), "torch" (rear flash LED, at least
+    /// part of the time) or "screen" (white screen at full brightness, TrueDepth). Nil in version 1 scans.
+    var lighting: String?
     var device: DeviceInfo
     var appVersion: String
     var files: [ScanFile]
@@ -109,4 +113,6 @@ struct CaptureResult {
     var coordinateSystem: String
     var files: [ScanFile]
     var stats: [String: Int]
+    /// See `ScanMetadata.lighting`.
+    var lighting = "ambient"
 }

@@ -75,6 +75,7 @@ final class ScanStore: ObservableObject {
             durationSeconds: result.duration.rounded(),
             notes: "",
             coordinateSystem: result.coordinateSystem,
+            lighting: result.lighting,
             device: .current,
             appVersion: "\(version) (\(build))",
             files: files,

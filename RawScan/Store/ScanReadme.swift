@@ -17,6 +17,9 @@ enum ScanReadme {
 
     Start with scan.json: mode, date, duration, device, notes from the user (often reference
     measurements taken with a tape measure; use them to check scale), the list of files and stats.
+    "lighting" says what light the app added: "ambient" (none), "torch" (the rear flash LED, at
+    least part of the time; it moves with the phone) or "screen" (a white screen lit the object
+    from the front). It affects the colour images only, not the depth.
 
     Conventions
     - Units: meters, seconds.

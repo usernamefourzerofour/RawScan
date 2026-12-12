@@ -12,6 +12,7 @@ struct LiDARCaptureScreen: View {
     let onCancel: () -> Void
     let onError: (String) -> Void
     @State private var saveKeyframes = true
+    @StateObject private var torch = TorchController()
 
     init(folder: URL, onFinish: @escaping (CaptureResult) -> Void, onCancel: @escaping () -> Void,
          onError: @escaping (String) -> Void) {
@@ -28,8 +29,11 @@ struct LiDARCaptureScreen: View {
 
             VStack {
                 CaptureTopBar(title: ScanMode.lidarMesh.title, showCancel: session.state != .exporting) {
+                    torch.setOn(false)
                     session.cancel()
                     onCancel()
+                } trailing: {
+                    TorchButton(torch: torch)
                 }
                 if !session.trackingText.isEmpty {
                     StatusPill(text: session.trackingText)
@@ -46,15 +50,20 @@ struct LiDARCaptureScreen: View {
                             .multilineTextAlignment(.center)
                         RecordButton(isRecording: false) {
                             session.captureKeyframes = saveKeyframes
+                            torch.markRecordingStart()
                             session.record()
                         }
                     case .recording:
                         Text("Mesh pieces: \(session.meshAnchorCount) · Keyframes: \(session.keyframeCount)")
                             .font(.footnote.monospacedDigit())
                         RecordButton(isRecording: true) {
+                            let lighting = torch.lighting
+                            torch.setOn(false)
                             session.finish { result in
                                 switch result {
-                                case .success(let capture): onFinish(capture)
+                                case .success(var capture):
+                                    capture.lighting = lighting
+                                    onFinish(capture)
                                 case .failure(let error): onError(error.localizedDescription)
                                 }
                             }
@@ -72,6 +81,7 @@ struct LiDARCaptureScreen: View {
             }
         }
         .onAppear { session.startPreview() }
+        .onDisappear { torch.setOn(false) }
     }
 }
 
@@ -85,6 +95,7 @@ struct ARViewContainer: UIViewRepresentable {
 
 struct RoomPlanCaptureScreen: View {
     @StateObject private var controller: RoomPlanController
+    @StateObject private var torch = TorchController()
     let onFinish: (CaptureResult) -> Void
     let onCancel: () -> Void
     let onError: (String) -> Void
@@ -104,8 +115,13 @@ struct RoomPlanCaptureScreen: View {
 
             VStack {
                 CaptureTopBar(title: ScanMode.roomPlan.title, showCancel: true) {
+                    torch.setOn(false)
                     controller.cancel()
                     onCancel()
+                } trailing: {
+                    if controller.state == .scanning {
+                        TorchButton(torch: torch)
+                    }
                 }
                 Spacer()
                 Group {
@@ -113,7 +129,10 @@ struct RoomPlanCaptureScreen: View {
                     case .ready:
                         ProgressView()
                     case .scanning:
-                        Button("Done") { controller.stop() }
+                        Button("Done") {
+                            torch.setOn(false)
+                            controller.stop()
+                        }
                             .buttonStyle(.borderedProminent)
                             .controlSize(.large)
                     case .processing:
@@ -121,7 +140,9 @@ struct RoomPlanCaptureScreen: View {
                     case .done:
                         Button("Save scan") {
                             do {
-                                onFinish(try controller.save())
+                                var capture = try controller.save()
+                                capture.lighting = torch.lighting
+                                onFinish(capture)
                             } catch {
                                 onError(error.localizedDescription)
                             }
@@ -138,6 +159,7 @@ struct RoomPlanCaptureScreen: View {
         .onAppear {
             if controller.state == .ready { controller.start() }
         }
+        .onDisappear { torch.setOn(false) }
     }
 }
 
@@ -153,6 +175,10 @@ struct TrueDepthCaptureScreen: View {
     @State private var countdown: Int?
     @State private var remaining = 0
     @State private var timer: Timer?
+    @State private var screenLamp = true
+    @State private var lampIsOn = false
+    @State private var lampWasUsed = false
+    @State private var savedBrightness: CGFloat?
 
     init(folder: URL, onFinish: @escaping (CaptureResult) -> Void, onCancel: @escaping () -> Void,
          onError: @escaping (String) -> Void) {
@@ -166,10 +192,15 @@ struct TrueDepthCaptureScreen: View {
         ZStack {
             CameraPreview(session: recorder.session)
                 .ignoresSafeArea()
+            if lampIsOn {
+                // The screen faces the object: a white screen at full brightness lights it from the front.
+                Color.white.ignoresSafeArea()
+            }
 
             VStack {
                 CaptureTopBar(title: ScanMode.trueDepth.title, showCancel: recorder.state != .finishing) {
                     stopTimer()
+                    setLamp(false)
                     recorder.cancel()
                     onCancel()
                 }
@@ -189,6 +220,7 @@ struct TrueDepthCaptureScreen: View {
                             .font(.footnote)
                             .multilineTextAlignment(.center)
                         Stepper("Record for \(seconds) s", value: $seconds, in: 5...120, step: 5)
+                        Toggle("Screen as lamp (white, full brightness)", isOn: $screenLamp)
                         RecordButton(isRecording: false) { startCountdown() }
                             .disabled(countdown != nil)
                     case .recording:
@@ -208,7 +240,26 @@ struct TrueDepthCaptureScreen: View {
             }
         }
         .onAppear { recorder.configure() }
-        .onDisappear { stopTimer() }
+        .onDisappear {
+            stopTimer()
+            setLamp(false)
+        }
+    }
+
+    /// Turns the screen into a white lamp at full brightness, and back. Also keeps the screen from locking.
+    private func setLamp(_ on: Bool) {
+        guard on != lampIsOn else { return }
+        lampIsOn = on
+        UIApplication.shared.isIdleTimerDisabled = on
+        let screen = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.screen }.first
+        if on {
+            lampWasUsed = true
+            savedBrightness = screen?.brightness
+            screen?.brightness = 1
+        } else if let savedBrightness {
+            screen?.brightness = savedBrightness
+            self.savedBrightness = nil
+        }
     }
 
     private func startCountdown() {
@@ -229,6 +280,8 @@ struct TrueDepthCaptureScreen: View {
     private func startRecording() {
         AudioServicesPlaySystemSound(1113) // begin
         remaining = seconds
+        lampWasUsed = false
+        if screenLamp { setLamp(true) }
         recorder.record()
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in
             remaining -= 1
@@ -240,9 +293,13 @@ struct TrueDepthCaptureScreen: View {
         stopTimer()
         guard recorder.state == .recording else { return }
         AudioServicesPlaySystemSound(1114) // end
+        let lighting = lampWasUsed ? "screen" : "ambient"
+        setLamp(false)
         recorder.finish { result in
             switch result {
-            case .success(let capture): onFinish(capture)
+            case .success(var capture):
+                capture.lighting = lighting
+                onFinish(capture)
             case .failure(let error): onError(error.localizedDescription)
             }
         }
@@ -274,10 +331,19 @@ struct CameraPreview: UIViewRepresentable {
 
 // MARK: - Shared controls
 
-struct CaptureTopBar: View {
+struct CaptureTopBar<Trailing: View>: View {
     let title: String
     let showCancel: Bool
     let onCancel: () -> Void
+    let trailing: Trailing
+
+    init(title: String, showCancel: Bool, onCancel: @escaping () -> Void,
+         @ViewBuilder trailing: () -> Trailing) {
+        self.title = title
+        self.showCancel = showCancel
+        self.onCancel = onCancel
+        self.trailing = trailing()
+    }
 
     var body: some View {
         HStack {
@@ -288,9 +354,34 @@ struct CaptureTopBar: View {
             Spacer()
             Text(title).font(.headline)
             Spacer()
+            trailing
         }
         .padding()
         .background(.ultraThinMaterial)
+    }
+}
+
+extension CaptureTopBar where Trailing == EmptyView {
+    init(title: String, showCancel: Bool, onCancel: @escaping () -> Void) {
+        self.init(title: title, showCancel: showCancel, onCancel: onCancel) { EmptyView() }
+    }
+}
+
+/// Switches the rear torch on and off. Hidden on devices without a torch.
+struct TorchButton: View {
+    @ObservedObject var torch: TorchController
+
+    var body: some View {
+        if torch.isAvailable {
+            Button {
+                torch.toggle()
+            } label: {
+                Image(systemName: torch.isOn ? "flashlight.on.fill" : "flashlight.off.fill")
+            }
+            .buttonStyle(.bordered)
+            .tint(torch.isOn ? .yellow : nil)
+            .accessibilityLabel(torch.isOn ? Text("Turn torch off") : Text("Turn torch on"))
+        }
     }
 }
 
