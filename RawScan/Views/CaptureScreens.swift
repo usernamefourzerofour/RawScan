@@ -12,6 +12,7 @@ struct LiDARCaptureScreen: View {
     let onCancel: () -> Void
     let onError: (String) -> Void
     @State private var saveKeyframes = true
+    @State private var recordStart: Date?
     @StateObject private var torch = TorchController()
 
     init(folder: URL, onFinish: @escaping (CaptureResult) -> Void, onCancel: @escaping () -> Void,
@@ -28,7 +29,8 @@ struct LiDARCaptureScreen: View {
                 .ignoresSafeArea()
 
             VStack {
-                CaptureTopBar(title: ScanMode.lidarMesh.title, showCancel: session.state != .exporting) {
+                CaptureTopBar(title: ScanMode.lidarMesh.title, showCancel: session.state != .exporting,
+                              recordingSince: session.state == .recording ? recordStart : nil) {
                     torch.setOn(false)
                     session.cancel()
                     onCancel()
@@ -59,19 +61,21 @@ struct LiDARCaptureScreen: View {
                             .multilineTextAlignment(.center)
                         RecordButton(isRecording: false) { startRecording() }
                     case .recording:
-                        Text("Mesh pieces: \(session.meshAnchorCount) · Keyframes: \(session.keyframeCount)")
-                            .font(.footnote.monospacedDigit())
+                        HStack {
+                            StatValue(label: "Mesh pieces", value: "\(session.meshAnchorCount)")
+                            StatValue(label: "Keyframes", value: saveKeyframes ? "\(session.keyframeCount)" : "–")
+                            StatValue(label: "Light", value: torch.isOn ? String(localized: "torch") : String(localized: "ambient"))
+                        }
                         RecordButton(isRecording: true) { stopRecording() }
                     case .exporting:
-                        ProgressView("Saving mesh…")
+                        ProgressView("Saving mesh…").tint(Theme.accent)
                     case .failed(let message):
                         Text(message).multilineTextAlignment(.center)
                         Button("Close") { onError(message) }
                     }
                 }
                 .padding()
-                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20))
-                .padding()
+                .capturePanel()
             }
         }
         .onAppear {
@@ -97,6 +101,7 @@ struct LiDARCaptureScreen: View {
     private func startRecording() {
         session.captureKeyframes = saveKeyframes
         torch.markRecordingStart()
+        recordStart = Date()
         session.record()
     }
 
@@ -180,8 +185,7 @@ struct RoomPlanCaptureScreen: View {
                             torch.setOn(false)
                             controller.stop()
                         }
-                            .buttonStyle(.borderedProminent)
-                            .controlSize(.large)
+                        .buttonStyle(AccentButtonStyle())
                     case .processing:
                         ProgressView("Processing room…")
                     case .done:
@@ -194,13 +198,13 @@ struct RoomPlanCaptureScreen: View {
                                 onError(error.localizedDescription)
                             }
                         }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.large)
+                        .buttonStyle(AccentButtonStyle())
                     case .failed(let message):
                         Button("Close") { onError(message) }
+                            .buttonStyle(AccentButtonStyle())
                     }
                 }
-                .padding()
+                .padding(.bottom, 24)
             }
         }
         .onAppear {
@@ -226,6 +230,7 @@ struct TrueDepthCaptureScreen: View {
     @State private var lampIsOn = false
     @State private var lampWasUsed = false
     @State private var savedBrightness: CGFloat?
+    @State private var recordStart: Date?
 
     init(folder: URL, onFinish: @escaping (CaptureResult) -> Void, onCancel: @escaping () -> Void,
          onError: @escaping (String) -> Void) {
@@ -245,7 +250,8 @@ struct TrueDepthCaptureScreen: View {
             }
 
             VStack {
-                CaptureTopBar(title: ScanMode.trueDepth.title, showCancel: recorder.state != .finishing) {
+                CaptureTopBar(title: ScanMode.trueDepth.title, showCancel: recorder.state != .finishing,
+                              recordingSince: recorder.state == .recording ? recordStart : nil) {
                     stopTimer()
                     setLamp(false)
                     recorder.cancel()
@@ -271,8 +277,11 @@ struct TrueDepthCaptureScreen: View {
                         RecordButton(isRecording: false) { startCountdown() }
                             .disabled(countdown != nil)
                     case .recording:
-                        Text("Frames: \(recorder.frameCount) · \(remaining) s left")
-                            .font(.footnote.monospacedDigit())
+                        HStack {
+                            StatValue(label: "Frames", value: "\(recorder.frameCount)")
+                            StatValue(label: "Left", value: "\(remaining) s")
+                            StatValue(label: "Light", value: lampWasUsed ? String(localized: "screen") : String(localized: "ambient"))
+                        }
                         RecordButton(isRecording: true) { finish() }
                     case .finishing:
                         ProgressView("Saving…")
@@ -282,8 +291,7 @@ struct TrueDepthCaptureScreen: View {
                     }
                 }
                 .padding()
-                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20))
-                .padding()
+                .capturePanel()
             }
         }
         .onAppear {
@@ -363,6 +371,7 @@ struct TrueDepthCaptureScreen: View {
     private func startRecording() {
         AudioServicesPlaySystemSound(1113) // begin
         remaining = seconds
+        recordStart = Date()
         lampWasUsed = false
         if screenLamp { setLamp(true) }
         recorder.record()
@@ -417,13 +426,16 @@ struct CameraPreview: UIViewRepresentable {
 struct CaptureTopBar<Trailing: View>: View {
     let title: String
     let showCancel: Bool
+    /// When set, the bar shows a running recording timer instead of the title.
+    var recordingSince: Date?
     let onCancel: () -> Void
     let trailing: Trailing
 
-    init(title: String, showCancel: Bool, onCancel: @escaping () -> Void,
+    init(title: String, showCancel: Bool, recordingSince: Date? = nil, onCancel: @escaping () -> Void,
          @ViewBuilder trailing: () -> Trailing) {
         self.title = title
         self.showCancel = showCancel
+        self.recordingSince = recordingSince
         self.onCancel = onCancel
         self.trailing = trailing()
     }
@@ -431,22 +443,65 @@ struct CaptureTopBar<Trailing: View>: View {
     var body: some View {
         HStack {
             if showCancel {
-                Button("Cancel", role: .cancel, action: onCancel)
-                    .buttonStyle(.bordered)
+                Button(action: onCancel) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 16, weight: .bold))
+                }
+                .buttonStyle(RoundIconButtonStyle(isOn: false))
+                .accessibilityLabel(Text("Cancel"))
+            } else {
+                Color.clear.frame(width: 44, height: 44)
             }
             Spacer()
-            Text(title).font(.headline)
+            Group {
+                if let recordingSince {
+                    TimelineView(.periodic(from: recordingSince, by: 1)) { context in
+                        HStack(spacing: 8) {
+                            Circle().fill(Theme.recording).frame(width: 8, height: 8)
+                            Text("REC \(Self.clock(context.date.timeIntervalSince(recordingSince)))")
+                        }
+                    }
+                } else {
+                    Text(title)
+                }
+            }
+            .font(Theme.mono(14))
+            .foregroundStyle(Theme.text)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(Theme.background.opacity(0.78), in: Capsule())
             Spacer()
             trailing
+                .frame(minWidth: 44)
         }
-        .padding()
-        .background(.ultraThinMaterial)
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
+    }
+
+    static func clock(_ seconds: TimeInterval) -> String {
+        let total = max(0, Int(seconds))
+        return String(format: "%02d:%02d", total / 60, total % 60)
     }
 }
 
 extension CaptureTopBar where Trailing == EmptyView {
-    init(title: String, showCancel: Bool, onCancel: @escaping () -> Void) {
-        self.init(title: title, showCancel: showCancel, onCancel: onCancel) { EmptyView() }
+    init(title: String, showCancel: Bool, recordingSince: Date? = nil, onCancel: @escaping () -> Void) {
+        self.init(title: title, showCancel: showCancel, recordingSince: recordingSince, onCancel: onCancel) {
+            EmptyView()
+        }
+    }
+}
+
+/// A 44 pt round button for the capture screens. Lime when switched on.
+struct RoundIconButtonStyle: ButtonStyle {
+    let isOn: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundStyle(isOn ? Theme.background : Theme.text)
+            .frame(width: 44, height: 44)
+            .background(isOn ? Theme.accent : Theme.background.opacity(0.78), in: Circle())
+            .opacity(configuration.isPressed ? 0.7 : 1)
     }
 }
 
@@ -460,9 +515,9 @@ struct TorchButton: View {
                 torch.toggle()
             } label: {
                 Image(systemName: torch.isOn ? "flashlight.on.fill" : "flashlight.off.fill")
+                    .font(.system(size: 16, weight: .semibold))
             }
-            .buttonStyle(.bordered)
-            .tint(torch.isOn ? .yellow : nil)
+            .buttonStyle(RoundIconButtonStyle(isOn: torch.isOn))
             .accessibilityLabel(torch.isOn ? Text("Turn torch off") : Text("Turn torch on"))
         }
     }
@@ -472,10 +527,32 @@ struct StatusPill: View {
     let text: String
     var body: some View {
         Text(text)
-            .font(.callout)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 8)
-            .background(.ultraThinMaterial, in: Capsule())
+            .font(Theme.mono(13))
+            .foregroundStyle(Theme.text)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .background(Theme.background.opacity(0.78), in: RoundedRectangle(cornerRadius: 8))
+    }
+}
+
+/// A small label over a monospaced value, for live numbers while recording.
+struct StatValue: View {
+    let label: LocalizedStringKey
+    let value: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(label)
+                .textCase(.uppercase)
+                .font(Theme.mono(11))
+                .foregroundStyle(Theme.secondary)
+            Text(value)
+                .font(Theme.mono(18))
+                .foregroundStyle(Theme.text)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -486,14 +563,25 @@ struct RecordButton: View {
     var body: some View {
         Button(action: action) {
             ZStack {
-                Circle().strokeBorder(.white, lineWidth: 4).frame(width: 76, height: 76)
+                Circle().strokeBorder(Theme.accent, lineWidth: 4).frame(width: 78, height: 78)
                 if isRecording {
-                    RoundedRectangle(cornerRadius: 6).fill(.red).frame(width: 30, height: 30)
+                    RoundedRectangle(cornerRadius: 6).fill(Theme.accent).frame(width: 30, height: 30)
                 } else {
-                    Circle().fill(.red).frame(width: 60, height: 60)
+                    Circle().fill(Theme.recording).frame(width: 60, height: 60)
                 }
             }
         }
         .accessibilityLabel(isRecording ? Text("Stop and save") : Text("Start recording"))
+    }
+}
+
+extension View {
+    /// The dark bottom panel on the capture screens.
+    func capturePanel() -> some View {
+        padding(18)
+            .background(Theme.background.opacity(0.9), in: RoundedRectangle(cornerRadius: 24))
+            .overlay(RoundedRectangle(cornerRadius: 24).strokeBorder(Theme.line, lineWidth: 1))
+            .padding(.horizontal, 12)
+            .padding(.bottom, 8)
     }
 }

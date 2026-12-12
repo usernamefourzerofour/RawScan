@@ -31,6 +31,24 @@ enum ScanMode: String, Codable, CaseIterable, Identifiable {
         }
     }
 
+    /// Short name for cards and lists.
+    var shortTitle: String {
+        switch self {
+        case .lidarMesh: return String(localized: "LiDAR mesh")
+        case .roomPlan: return String(localized: "Room")
+        case .trueDepth: return String(localized: "TrueDepth")
+        }
+    }
+
+    /// What the mode records, in a few words.
+    var specs: String {
+        switch self {
+        case .lidarMesh: return String(localized: "mesh · photos · depth · up to 5 m")
+        case .roomPlan: return String(localized: "RoomPlan · walls and furniture")
+        case .trueDepth: return String(localized: "front camera · 20–50 cm")
+        }
+    }
+
     var systemImage: String {
         switch self {
         case .lidarMesh: return "cube.transparent"

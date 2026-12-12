@@ -198,7 +198,7 @@ struct PlaybackView: View {
         .onChange(of: model.index) { probe = nil }
     }
 
-    private static let background = Color(red: 0.07, green: 0.09, blue: 0.11)
+    private static let background = Theme.background
 
     private var aspect: CGFloat {
         guard let size = model.image?.size, size.height > 0 else { return 4 / 3 }

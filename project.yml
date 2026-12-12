@@ -41,6 +41,7 @@ targets:
         # iPhone only for v1.
         TARGETED_DEVICE_FAMILY: "1"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
 
   # Apple Watch live viewer: shows the phone's camera or depth preview and starts/stops recording.
   RawScanWatch:
@@ -61,3 +62,4 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dk.erik.rawscan.watchkitapp
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor

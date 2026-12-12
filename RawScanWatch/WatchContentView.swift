@@ -61,10 +61,10 @@ struct WatchContentView: View {
                 }
                 .pickerStyle(.navigationLink)
 
-                Text(link.state.title).font(.headline)
+                Text(link.state.title).font(Theme.mono(14, weight: .semibold))
                 if !link.state.detail.isEmpty && link.state.phase != .countdown {
                     Text(link.state.detail)
-                        .font(.footnote.monospacedDigit())
+                        .font(Theme.mono(12))
                         .multilineTextAlignment(.center)
                         .foregroundStyle(.secondary)
                 }
@@ -75,7 +75,7 @@ struct WatchContentView: View {
                         Button { link.send(.toggleTorch) } label: {
                             Image(systemName: link.state.torchOn ? "flashlight.on.fill" : "flashlight.off.fill")
                         }
-                        .tint(link.state.torchOn ? .yellow : nil)
+                        .tint(link.state.torchOn ? Theme.accent : nil)
                         .accessibilityLabel(link.state.torchOn ? Text("Turn torch off") : Text("Turn torch on"))
                     }
                 }
@@ -88,12 +88,12 @@ struct WatchContentView: View {
         switch link.state.phase {
         case .ready:
             Button { link.send(.record) } label: {
-                Image(systemName: "record.circle.fill").foregroundStyle(.red)
+                Image(systemName: "record.circle.fill").foregroundStyle(Theme.recording)
             }
             .accessibilityLabel(Text("Start recording"))
         case .recording:
             Button { link.send(.stop) } label: {
-                Image(systemName: "stop.circle.fill").foregroundStyle(.red)
+                Image(systemName: "stop.circle.fill").foregroundStyle(Theme.accent)
             }
             .accessibilityLabel(Text("Stop and save"))
         case .countdown, .saving:

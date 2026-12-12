@@ -88,6 +88,8 @@ struct ScanDetailView: View {
             }
         }
         .navigationTitle(name)
+        .scrollContentBackground(.hidden)
+        .background(Theme.background.ignoresSafeArea())
         .navigationBarTitleDisplayMode(.inline)
         .sheet(item: $shareItem) { item in
             ShareSheet(items: [item.url])

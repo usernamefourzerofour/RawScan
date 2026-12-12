@@ -12,6 +12,8 @@ struct RawScanApp: App {
         WindowGroup {
             ContentView()
                 .environmentObject(store)
+                .preferredColorScheme(.dark)
+                .tint(Theme.accent)
         }
     }
 }

@@ -9,6 +9,7 @@ struct RawScanWatchApp: App {
         WindowGroup {
             WatchContentView()
                 .environmentObject(link)
+                .tint(Theme.accent)
         }
     }
 }

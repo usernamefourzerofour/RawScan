@@ -46,7 +46,7 @@ Test data must be synthetic or of neutral objects. `.gitignore` blocks `*.zip`, 
 | `RawScan/Views/PlaybackView.swift` | Plays back a recording: colour image and colour-mapped depth (`DepthColormap.swift`). Read-only. |
 | `RawScan/Scanning/WatchLink.swift` | Phone side of the Apple Watch live viewer (WatchConnectivity): state, small previews, commands. |
 | `RawScanWatch/` | watchOS app: live preview (camera or depth), record/stop and torch. Bundle ID `dk.erik.rawscan.watchkitapp`. |
-| `Shared/` | Code compiled into both the iPhone and the watch app (`WatchProtocol.swift`). |
+| `Shared/` | Code compiled into both the iPhone and the watch app: `WatchProtocol.swift`, and `Theme.swift` (colours, fonts and controls of the dark "Instrument" look). |
 | `docs/` | `FORMAT.md` (output format), `TODO.md` (open work). |
 
 Names: app, target, scheme and project are **RawScan**. Bundle ID `dk.erik.rawscan`. iPhone only, portrait, iOS 17+.
