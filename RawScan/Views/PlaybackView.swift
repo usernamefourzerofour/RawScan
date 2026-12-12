@@ -42,6 +42,8 @@ final class PlaybackModel: ObservableObject {
                 self.range = range
                 self.isLoading = false
                 self.show(0)
+                // Start playing right away when the screen opens.
+                self.play()
             }
         }
     }
