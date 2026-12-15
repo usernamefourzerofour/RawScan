@@ -13,6 +13,7 @@ struct LiDARCaptureScreen: View {
     let onError: (String) -> Void
     @State private var saveKeyframes = true
     @State private var recordStart: Date?
+    @State private var photoFlash = false
     @StateObject private var torch = TorchController()
 
     init(folder: URL, onFinish: @escaping (CaptureResult) -> Void, onCancel: @escaping () -> Void,
@@ -49,7 +50,7 @@ struct LiDARCaptureScreen: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("Also save photos and depth")
                                 (saveKeyframes
-                                    ? Text("A photo and a depth map about once a second, next to the 3D mesh. Needed for playback.")
+                                    ? Text("Sharp full-resolution photos whenever you hold still, and a photo with a depth map about once a second. Needed for playback.")
                                     : Text("Only the 3D mesh is saved. Smaller files, but no photos and no playback."))
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
@@ -64,9 +65,30 @@ struct LiDARCaptureScreen: View {
                         HStack {
                             StatValue(label: "Mesh pieces", value: "\(session.meshAnchorCount)")
                             StatValue(label: "Keyframes", value: saveKeyframes ? "\(session.keyframeCount)" : "–")
-                            StatValue(label: "Light", value: torch.isOn ? String(localized: "torch") : String(localized: "ambient"))
+                            StatValue(label: "Photos", value: saveKeyframes ? "\(session.photoCount)" : "–")
                         }
-                        RecordButton(isRecording: true) { stopRecording() }
+                        if saveKeyframes {
+                            Text("Hold still for a moment to take a sharp photo, or tap the camera.")
+                                .font(.footnote)
+                                .foregroundStyle(Theme.secondary)
+                                .multilineTextAlignment(.center)
+                        }
+                        ZStack {
+                            RecordButton(isRecording: true) { stopRecording() }
+                            if saveKeyframes {
+                                HStack {
+                                    Spacer()
+                                    Button { session.takePhoto() } label: {
+                                        Image(systemName: "camera.fill")
+                                            .font(.system(size: 20, weight: .semibold))
+                                    }
+                                    .buttonStyle(RoundIconButtonStyle(isOn: false))
+                                    .scaleEffect(1.2)
+                                    .accessibilityLabel(Text("Take a sharp photo"))
+                                }
+                                .padding(.trailing, 12)
+                            }
+                        }
                     case .exporting:
                         ProgressView("Saving mesh…").tint(Theme.accent)
                     case .failed(let message):
@@ -91,6 +113,18 @@ struct LiDARCaptureScreen: View {
             WatchLink.shared.send(state: watchState)
         }
         .onChange(of: watchState) { WatchLink.shared.send(state: watchState) }
+        .onChange(of: session.photoCount) { _, count in
+            guard count > 0 else { return }
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            photoFlash = true
+            withAnimation(.easeOut(duration: 0.35)) { photoFlash = false }
+        }
+        .overlay {
+            // A short white flash when a photo is taken.
+            Color.white.opacity(photoFlash ? 0.35 : 0)
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
+        }
         .onDisappear {
             torch.setOn(false)
             WatchLink.shared.onCommand = nil
@@ -126,7 +160,7 @@ struct LiDARCaptureScreen: View {
             state.detail = session.trackingText
         case .recording:
             state.phase = .recording
-            state.detail = String(localized: "Mesh pieces: \(session.meshAnchorCount) · Keyframes: \(session.keyframeCount)")
+            state.detail = String(localized: "Mesh pieces: \(session.meshAnchorCount) · Photos: \(session.photoCount)")
         case .exporting:
             state.phase = .saving
         case .failed(let message):

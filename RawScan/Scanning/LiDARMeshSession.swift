@@ -2,7 +2,8 @@ import Foundation
 import ARKit
 import RealityKit
 
-/// LiDAR capture: ARKit scene reconstruction plus a keyframe (image, depth, confidence, pose) about once a second.
+/// LiDAR capture: ARKit scene reconstruction plus a keyframe (image, depth, confidence, pose) about once a second,
+/// and sharp full-resolution photos with their pose (ARKit high-resolution frame capture).
 final class LiDARMeshSession: NSObject, ObservableObject, ARSessionDelegate {
     enum State: Equatable {
         case ready, recording, exporting, failed(String)
@@ -12,6 +13,8 @@ final class LiDARMeshSession: NSObject, ObservableObject, ARSessionDelegate {
     @Published private(set) var trackingText = ""
     @Published private(set) var keyframeCount = 0
     @Published private(set) var meshAnchorCount = 0
+    /// Full-resolution photos saved in this recording.
+    @Published private(set) var photoCount = 0
 
     let arView = ARView(frame: .zero, cameraMode: .ar, automaticallyConfigureSession: false)
     var captureKeyframes = true
@@ -22,6 +25,26 @@ final class LiDARMeshSession: NSObject, ObservableObject, ARSessionDelegate {
     private var framesWriter: JSONLinesWriter?
     private var lastKeyframeTime: TimeInterval = 0
     private var startedAt = Date()
+
+    // Full-resolution photos. Taken automatically when the phone is held still and has moved since the last
+    // photo, or by hand with `takePhoto()`. Only one capture runs at a time.
+    private var photosWriter: JSONLinesWriter?
+    private var photoInFlight = false
+    private var lastPhotoTimestamp: TimeInterval = 0
+    private var lastPhotoTransform: simd_float4x4?
+    private var previousTransform: simd_float4x4?
+    private var previousTimestamp: TimeInterval = 0
+    private var stillSince: TimeInterval?
+
+    /// The phone counts as still below these speeds (meters per second, radians per second).
+    private let stillSpeed: Float = 0.08
+    private let stillAngularSpeed: Float = 0.15
+    /// How long it must be still, and how long to wait between automatic photos (seconds).
+    private let stillDuration: TimeInterval = 0.3
+    private let minPhotoInterval: TimeInterval = 1.5
+    /// How far it must have moved or turned since the last photo (meters, radians), so photos are not repeated.
+    private let minPhotoMove: Float = 0.2
+    private let minPhotoTurn: Float = 12 * .pi / 180
 
     init(folder: URL) {
         self.folder = folder
@@ -42,10 +65,17 @@ final class LiDARMeshSession: NSObject, ObservableObject, ARSessionDelegate {
     func record() {
         startedAt = Date()
         lastKeyframeTime = 0
+        lastPhotoTimestamp = 0
+        lastPhotoTransform = nil
+        stillSince = nil
+        photoCount = 0
         if captureKeyframes {
             try? FileManager.default.createDirectory(at: folder.appendingPathComponent("keyframes"),
                                                      withIntermediateDirectories: true)
+            try? FileManager.default.createDirectory(at: folder.appendingPathComponent("photos"),
+                                                     withIntermediateDirectories: true)
             framesWriter = JSONLinesWriter(url: folder.appendingPathComponent("frames.jsonl"), queue: ioQueue)
+            photosWriter = JSONLinesWriter(url: folder.appendingPathComponent("photos.jsonl"), queue: ioQueue)
         }
         arView.session.run(makeConfiguration(meshing: true), options: [.resetTracking, .removeExistingAnchors])
         state = .recording
@@ -59,6 +89,11 @@ final class LiDARMeshSession: NSObject, ObservableObject, ARSessionDelegate {
             configuration.frameSemantics.insert(.sceneDepth)
         }
         guard meshing else { return configuration }
+        // The video format Apple recommends for full-resolution photos during the session.
+        if captureKeyframes,
+           let format = ARWorldTrackingConfiguration.recommendedVideoFormatForHighResolutionFrameCapturing {
+            configuration.videoFormat = format
+        }
         if ARWorldTrackingConfiguration.supportsSceneReconstruction(.meshWithClassification) {
             configuration.sceneReconstruction = .meshWithClassification
         } else {
@@ -78,11 +113,15 @@ final class LiDARMeshSession: NSObject, ObservableObject, ARSessionDelegate {
         arView.session.pause()
         let duration = Date().timeIntervalSince(startedAt)
         let keyframes = keyframeCount
+        let photos = photoCount
         let folder = self.folder
         let startedAt = self.startedAt
         // Waits for queued keyframe lines, then closes frames.jsonl (must not run on ioQueue itself).
         framesWriter?.close()
         framesWriter = nil
+        // A photo that arrives after this is dropped.
+        photosWriter?.close()
+        photosWriter = nil
 
         ioQueue.async {
             do {
@@ -92,6 +131,14 @@ final class LiDARMeshSession: NSObject, ObservableObject, ARSessionDelegate {
                     files.append(ScanFile(path: "frames.jsonl", description: "One line per keyframe: pose, intrinsics and file names."))
                     files.append(ScanFile(path: "keyframes/", description: "Keyframe images (JPEG), LiDAR depth (Float32) and confidence (UInt8)."))
                 }
+                if photos > 0 {
+                    files.append(ScanFile(path: "photos.jsonl", description: "One line per full-resolution photo: pose, intrinsics, file names and the nearest keyframe."))
+                    files.append(ScanFile(path: "photos/", description: "Full-resolution photos (JPEG) from the wide camera, taken during the scan."))
+                } else {
+                    // Created at the start of the recording when photos are on; nothing was written to it.
+                    try? FileManager.default.removeItem(at: folder.appendingPathComponent("photos.jsonl"))
+                    try? FileManager.default.removeItem(at: folder.appendingPathComponent("photos"))
+                }
                 let result = CaptureResult(
                     folder: folder,
                     mode: .lidarMesh,
@@ -100,7 +147,7 @@ final class LiDARMeshSession: NSObject, ObservableObject, ARSessionDelegate {
                     coordinateSystem: "ARKit world: right-handed, Y up (gravity), origin where recording started, meters",
                     files: files,
                     stats: ["meshAnchors": stats.anchors, "vertices": stats.vertices,
-                            "faces": stats.faces, "keyframes": keyframes]
+                            "faces": stats.faces, "keyframes": keyframes, "photos": photos]
                 )
                 DispatchQueue.main.async { completion(.success(result)) }
             } catch {
@@ -118,11 +165,19 @@ final class LiDARMeshSession: NSObject, ObservableObject, ARSessionDelegate {
         let anchors = frame.anchors.reduce(0) { $0 + ($1 is ARMeshAnchor ? 1 : 0) }
         if anchors != meshAnchorCount { meshAnchorCount = anchors }
         sendWatchPreview(frame)
-        guard state == .recording, captureKeyframes,
-              frame.timestamp - lastKeyframeTime >= keyframeInterval,
-              case .normal = frame.camera.trackingState else { return }
-        lastKeyframeTime = frame.timestamp
-        saveKeyframe(frame)
+        guard state == .recording, captureKeyframes, case .normal = frame.camera.trackingState else {
+            previousTransform = nil
+            stillSince = nil
+            return
+        }
+        if frame.timestamp - lastKeyframeTime >= keyframeInterval {
+            lastKeyframeTime = frame.timestamp
+            saveKeyframe(frame)
+        }
+        updateStillness(transform: frame.camera.transform, timestamp: frame.timestamp)
+        if shouldTakeAutomaticPhoto(transform: frame.camera.transform, timestamp: frame.timestamp) {
+            capturePhoto(trigger: "auto")
+        }
     }
 
     func session(_ session: ARSession, cameraDidChangeTrackingState camera: ARCamera) {
@@ -144,6 +199,128 @@ final class LiDARMeshSession: NSObject, ObservableObject, ARSessionDelegate {
 
     func session(_ session: ARSession, didFailWithError error: Error) {
         state = .failed(error.localizedDescription)
+    }
+
+    // MARK: - Full-resolution photos
+
+    /// Takes a full-resolution photo now (the shutter button). Ignored while another photo is being taken.
+    func takePhoto() {
+        capturePhoto(trigger: "manual")
+    }
+
+    /// Tracks how long the phone has been held still, from the camera pose of consecutive frames.
+    private func updateStillness(transform: simd_float4x4, timestamp: TimeInterval) {
+        defer {
+            previousTransform = transform
+            previousTimestamp = timestamp
+        }
+        guard let previous = previousTransform else { return }
+        let dt = Float(timestamp - previousTimestamp)
+        guard dt > 0 else { return }
+        let speed = Self.distance(previous, transform) / dt
+        let angularSpeed = Self.angle(previous, transform) / dt
+        if speed < stillSpeed && angularSpeed < stillAngularSpeed {
+            if stillSince == nil { stillSince = timestamp }
+        } else {
+            stillSince = nil
+        }
+    }
+
+    private func shouldTakeAutomaticPhoto(transform: simd_float4x4, timestamp: TimeInterval) -> Bool {
+        guard !photoInFlight, photosWriter != nil,
+              let stillSince, timestamp - stillSince >= stillDuration,
+              timestamp - lastPhotoTimestamp >= minPhotoInterval else { return false }
+        guard let last = lastPhotoTransform else { return true }
+        return Self.distance(last, transform) >= minPhotoMove || Self.angle(last, transform) >= minPhotoTurn
+    }
+
+    private func capturePhoto(trigger: String) {
+        guard state == .recording, photosWriter != nil, !photoInFlight else { return }
+        photoInFlight = true
+        arView.session.captureHighResolutionFrame { [weak self] frame, _ in
+            DispatchQueue.main.async { self?.savePhoto(frame, trigger: trigger) }
+        }
+    }
+
+    private struct PhotoLine: Encodable {
+        var index: Int
+        var timestamp: Double
+        var trigger: String
+        var image: String
+        var imageWidth: Int
+        var imageHeight: Int
+        var cameraImageWidth: Int
+        var cameraImageHeight: Int
+        var depth: String?
+        var confidence: String?
+        var depthWidth: Int?
+        var depthHeight: Int?
+        var intrinsics: [Float]
+        var cameraTransform: [Float]
+        var nearestKeyframe: Int?
+    }
+
+    private func savePhoto(_ frame: ARFrame?, trigger: String) {
+        photoInFlight = false
+        guard let frame, state == .recording, let writer = photosWriter else { return }
+        photoCount += 1
+        let index = photoCount
+        let name = String(format: "%06d", index)
+        lastPhotoTimestamp = frame.timestamp
+        lastPhotoTransform = frame.camera.transform
+
+        // The full-resolution image is kept only until it is encoded on ioQueue; one photo at a time.
+        let image = frame.capturedImage
+        let imageWidth = CVPixelBufferGetWidth(image)
+        let imageHeight = CVPixelBufferGetHeight(image)
+        var depthBytes: Data?
+        var confidenceBytes: Data?
+        var depthSize: (Int, Int)?
+        if let depth = frame.sceneDepth {
+            depthBytes = CaptureIO.packedBytes(of: depth.depthMap, bytesPerPixel: 4)
+            depthSize = (CVPixelBufferGetWidth(depth.depthMap), CVPixelBufferGetHeight(depth.depthMap))
+            if let confidence = depth.confidenceMap {
+                confidenceBytes = CaptureIO.packedBytes(of: confidence, bytesPerPixel: 1)
+            }
+        }
+
+        let line = PhotoLine(
+            index: index,
+            timestamp: frame.timestamp,
+            trigger: trigger,
+            image: "photos/photo_\(name).jpg",
+            imageWidth: imageWidth,
+            imageHeight: imageHeight,
+            cameraImageWidth: Int(frame.camera.imageResolution.width),
+            cameraImageHeight: Int(frame.camera.imageResolution.height),
+            depth: depthBytes == nil ? nil : "photos/depth_\(name).bin",
+            confidence: confidenceBytes == nil ? nil : "photos/confidence_\(name).bin",
+            depthWidth: depthSize?.0,
+            depthHeight: depthSize?.1,
+            intrinsics: CaptureIO.rowMajor(frame.camera.intrinsics),
+            cameraTransform: CaptureIO.rowMajor(frame.camera.transform),
+            nearestKeyframe: keyframeCount > 0 ? keyframeCount : nil
+        )
+        writer.append(line)
+
+        let folder = self.folder
+        ioQueue.async {
+            let photos = folder.appendingPathComponent("photos")
+            try? CaptureIO.jpegData(from: image, quality: 0.92)?.write(to: photos.appendingPathComponent("photo_\(name).jpg"))
+            try? depthBytes?.write(to: photos.appendingPathComponent("depth_\(name).bin"))
+            try? confidenceBytes?.write(to: photos.appendingPathComponent("confidence_\(name).bin"))
+        }
+    }
+
+    private static func distance(_ a: simd_float4x4, _ b: simd_float4x4) -> Float {
+        simd_distance(simd_make_float3(a.columns.3), simd_make_float3(b.columns.3))
+    }
+
+    /// The angle of the rotation between two camera orientations, in radians.
+    private static func angle(_ a: simd_float4x4, _ b: simd_float4x4) -> Float {
+        let qa = simd_quatf(a), qb = simd_quatf(b)
+        let dot = min(abs(simd_dot(qa.vector, qb.vector)), 1)
+        return 2 * acos(dot)
     }
 
     // MARK: - Apple Watch preview

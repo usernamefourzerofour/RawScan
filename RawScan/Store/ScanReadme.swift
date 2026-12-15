@@ -57,6 +57,21 @@ enum ScanReadme {
                                             Scale intrinsics by depthWidth / imageWidth to use them for depth.
             keyframes/confidence_NNNNNN.bin LiDAR confidence, UInt8 per pixel: 0 low, 1 medium, 2 high.
 
+            photos.jsonl (only if full-resolution photos were taken)
+              Sharp photos at the camera's full resolution (ARKit high-resolution frame capture), taken
+              automatically when the phone was held still and had moved since the last photo, or by hand.
+              Use these for textures and detail; use the keyframes for depth and dense coverage.
+              One JSON object per photo:
+              index, timestamp (same clock as frames.jsonl), trigger ("auto" or "manual"), image,
+              imageWidth, imageHeight (the JPEG), cameraImageWidth, cameraImageHeight (the resolution the
+              intrinsics are for; scale by imageWidth / cameraImageWidth if they differ), depth, confidence,
+              depthWidth, depthHeight (only if ARKit delivered LiDAR depth with the photo), intrinsics (3x3,
+              pixels), cameraTransform (4x4, camera-to-world, same conventions as frames.jsonl),
+              nearestKeyframe (index of the last keyframe saved before the photo, for its depth map).
+            photos/photo_NNNNNN.jpg      Full-resolution colour photo from the wide camera.
+            photos/depth_NNNNNN.bin      LiDAR depth (Float32, meters), if present.
+            photos/confidence_NNNNNN.bin LiDAR confidence (UInt8: 0 low, 1 medium, 2 high), if present.
+
             """
         case .roomPlan:
             return """

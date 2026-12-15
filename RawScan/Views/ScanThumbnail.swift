@@ -5,7 +5,8 @@ import QuickLookThumbnailing
 /// A small preview of a scan for the list. Made from files already in the scan folder and kept only in memory:
 /// nothing is written to the scan folder.
 ///
-/// - LiDAR and TrueDepth: the first camera image in `frames.jsonl`, turned upright.
+/// - LiDAR: the first full-resolution photo (`photos.jsonl`), else the first keyframe, turned upright.
+/// - TrueDepth: the first camera image in `frames.jsonl`, turned upright.
 /// - Room: a Quick Look thumbnail of `room.usdz`.
 /// - Otherwise (e.g. LiDAR without photos): the mode icon.
 struct ScanThumbnail: View {
@@ -86,7 +87,13 @@ final class ThumbnailLoader {
         let image: UIImage?
         switch record.metadata.mode {
         case .lidarMesh:
-            image = await firstFrame(in: record.folder, pixelSize: pixelSize, orientation: .right)
+            // Prefer the first sharp full-resolution photo, then the first keyframe.
+            if let photo = await firstFrame(in: record.folder, list: "photos.jsonl", pixelSize: pixelSize,
+                                            orientation: .right) {
+                image = photo
+            } else {
+                image = await firstFrame(in: record.folder, pixelSize: pixelSize, orientation: .right)
+            }
         case .trueDepth:
             image = await firstFrame(in: record.folder, pixelSize: pixelSize, orientation: .leftMirrored)
         case .roomPlan:
@@ -98,18 +105,19 @@ final class ThumbnailLoader {
 
     /// The first camera image listed in `frames.jsonl`, downsampled. Camera images are stored in the sensor's
     /// orientation, so `orientation` turns them upright for a phone held in portrait.
-    private func firstFrame(in folder: URL, pixelSize: CGFloat, orientation: UIImage.Orientation) async -> UIImage? {
+    private func firstFrame(in folder: URL, list: String = "frames.jsonl", pixelSize: CGFloat,
+                            orientation: UIImage.Orientation) async -> UIImage? {
         await withCheckedContinuation { continuation in
             queue.async {
-                continuation.resume(returning: Self.loadFirstFrame(in: folder, pixelSize: pixelSize,
+                continuation.resume(returning: Self.loadFirstFrame(in: folder, list: list, pixelSize: pixelSize,
                                                                    orientation: orientation))
             }
         }
     }
 
-    private static func loadFirstFrame(in folder: URL, pixelSize: CGFloat,
+    private static func loadFirstFrame(in folder: URL, list: String, pixelSize: CGFloat,
                                        orientation: UIImage.Orientation) -> UIImage? {
-        guard let handle = try? FileHandle(forReadingFrom: folder.appendingPathComponent("frames.jsonl")) else {
+        guard let handle = try? FileHandle(forReadingFrom: folder.appendingPathComponent(list)) else {
             return nil
         }
         defer { try? handle.close() }

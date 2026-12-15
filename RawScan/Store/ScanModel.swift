@@ -96,7 +96,8 @@ struct DeviceInfo: Codable, Hashable {
 /// Written as `scan.json` in every scan folder. This is the entry point for an agent.
 struct ScanMetadata: Codable, Hashable {
     /// 2: adds `lighting`. Version 1 scans have no `lighting` field.
-    var formatVersion: Int = 2
+    /// 3: lidarMesh scans can have full-resolution photos (`photos.jsonl`, `photos/`).
+    var formatVersion: Int = 3
     var id: UUID
     var name: String
     var mode: ScanMode
