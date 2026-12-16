@@ -69,6 +69,9 @@ final class LiDARMeshSession: NSObject, ObservableObject, ARSessionDelegate {
     // Full-resolution photos. Taken automatically at `photoRate` while the phone moves slowly and has
     // moved or turned since the last photo, or by hand with `takePhoto()`. Only one capture runs at a time.
     private var photosWriter: JSONLinesWriter?
+    /// Lime overlay on the parts of the live mesh that are already in a photo.
+    private var coverage: PhotoCoverage!
+    private var lastCoverageRefresh: TimeInterval = 0
     private var photoInFlight = false
     private var lastPhotoTimestamp: TimeInterval = 0
     private var lastPhotoTransform: simd_float4x4?
@@ -86,6 +89,7 @@ final class LiDARMeshSession: NSObject, ObservableObject, ARSessionDelegate {
         self.folder = folder
         super.init()
         arView.session.delegate = self
+        coverage = PhotoCoverage(arView: arView)
         arView.debugOptions.insert(.showSceneUnderstanding)
         arView.renderOptions.insert(.disableMotionBlur)
     }
@@ -104,6 +108,7 @@ final class LiDARMeshSession: NSObject, ObservableObject, ARSessionDelegate {
         lastPhotoTimestamp = 0
         lastPhotoTransform = nil
         smoothedSpeed = nil
+        coverage.reset()
         photoCount = 0
         if captureKeyframes {
             try? FileManager.default.createDirectory(at: folder.appendingPathComponent("keyframes"),
@@ -159,6 +164,7 @@ final class LiDARMeshSession: NSObject, ObservableObject, ARSessionDelegate {
         photosWriter?.close()
         photosWriter = nil
         photoGuide = .hidden
+        coverage.reset()
 
         ioQueue.async {
             do {
@@ -214,9 +220,27 @@ final class LiDARMeshSession: NSObject, ObservableObject, ARSessionDelegate {
         }
         updateSpeed(transform: frame.camera.transform, timestamp: frame.timestamp)
         updatePhotoGuide()
+        if photoCount > 0, frame.timestamp - lastCoverageRefresh >= 0.5 {
+            lastCoverageRefresh = frame.timestamp
+            coverage.refresh()
+        }
         if shouldTakeAutomaticPhoto(transform: frame.camera.transform, timestamp: frame.timestamp) {
             capturePhoto(trigger: "auto")
         }
+    }
+
+    func session(_ session: ARSession, didAdd anchors: [ARAnchor]) {
+        guard state == .recording, captureKeyframes else { return }
+        coverage.update(anchors.compactMap { $0 as? ARMeshAnchor })
+    }
+
+    func session(_ session: ARSession, didUpdate anchors: [ARAnchor]) {
+        guard state == .recording, captureKeyframes else { return }
+        coverage.update(anchors.compactMap { $0 as? ARMeshAnchor })
+    }
+
+    func session(_ session: ARSession, didRemove anchors: [ARAnchor]) {
+        coverage.remove(anchors.compactMap { $0 as? ARMeshAnchor }.map(\.identifier))
     }
 
     func session(_ session: ARSession, cameraDidChangeTrackingState camera: ARCamera) {
@@ -363,6 +387,9 @@ final class LiDARMeshSession: NSObject, ObservableObject, ARSessionDelegate {
             nearestKeyframe: keyframeCount > 0 ? keyframeCount : nil
         )
         writer.append(line)
+        coverage.addPhoto(cameraTransform: frame.camera.transform, intrinsics: frame.camera.intrinsics,
+                          imageWidth: imageWidth, imageHeight: imageHeight, depth: depthBytes,
+                          depthWidth: depthSize?.0 ?? 0, depthHeight: depthSize?.1 ?? 0)
 
         let folder = self.folder
         ioQueue.async {

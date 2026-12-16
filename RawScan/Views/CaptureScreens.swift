@@ -89,8 +89,8 @@ struct LiDARCaptureScreen: View {
                         }
                         if saveKeyframes {
                             (photoRate == .manual
-                                ? Text("Tap the camera to take a sharp photo.")
-                                : Text("Keep the brackets lime for sharp photos. Tap the camera for an extra one."))
+                                ? Text("Tap the camera to take a sharp photo. Lime on the mesh is already in a photo.")
+                                : Text("Keep the brackets lime for sharp photos. Lime on the mesh is already in a photo."))
                                 .font(.footnote)
                                 .foregroundStyle(Theme.secondary)
                                 .multilineTextAlignment(.center)
