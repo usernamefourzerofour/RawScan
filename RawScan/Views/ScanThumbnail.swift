@@ -6,7 +6,7 @@ import QuickLookThumbnailing
 /// nothing is written to the scan folder.
 ///
 /// - LiDAR: the first full-resolution photo (`photos.jsonl`), else the first keyframe, turned upright.
-/// - TrueDepth: the first camera image in `frames.jsonl`, turned upright.
+/// - TrueDepth: a camera image a little into `frames.jsonl` (the first ones are often dark), turned upright.
 /// - Room: a Quick Look thumbnail of `room.usdz`.
 /// - Otherwise (e.g. LiDAR without photos): the mode icon.
 struct ScanThumbnail: View {
@@ -95,7 +95,8 @@ final class ThumbnailLoader {
                 image = await firstFrame(in: record.folder, pixelSize: pixelSize, orientation: .right)
             }
         case .trueDepth:
-            image = await firstFrame(in: record.folder, pixelSize: pixelSize, orientation: .leftMirrored)
+            // Skip the first frames: the camera (and the screen lamp) is still adjusting and they are often black.
+            image = await firstFrame(in: record.folder, pixelSize: pixelSize, orientation: .leftMirrored, skip: 45)
         case .roomPlan:
             image = await quickLook(record.folder.appendingPathComponent("room.usdz"), pixelSize: pixelSize)
         }
@@ -106,25 +107,28 @@ final class ThumbnailLoader {
     /// The first camera image listed in `frames.jsonl`, downsampled. Camera images are stored in the sensor's
     /// orientation, so `orientation` turns them upright for a phone held in portrait.
     private func firstFrame(in folder: URL, list: String = "frames.jsonl", pixelSize: CGFloat,
-                            orientation: UIImage.Orientation) async -> UIImage? {
+                            orientation: UIImage.Orientation, skip: Int = 0) async -> UIImage? {
         await withCheckedContinuation { continuation in
             queue.async {
                 continuation.resume(returning: Self.loadFirstFrame(in: folder, list: list, pixelSize: pixelSize,
-                                                                   orientation: orientation))
+                                                                   orientation: orientation, skip: skip))
             }
         }
     }
 
     private static func loadFirstFrame(in folder: URL, list: String, pixelSize: CGFloat,
-                                       orientation: UIImage.Orientation) -> UIImage? {
+                                       orientation: UIImage.Orientation, skip: Int) -> UIImage? {
         guard let handle = try? FileHandle(forReadingFrom: folder.appendingPathComponent(list)) else {
             return nil
         }
         defer { try? handle.close() }
-        // The first line is enough; read only the start of the file.
-        guard let data = try? handle.read(upToCount: 64 * 1024),
-              let firstLine = data.split(separator: UInt8(ascii: "\n")).first,
-              let object = try? JSONSerialization.jsonObject(with: Data(firstLine)) as? [String: Any],
+        // Read only the start of the file. The last line read may be cut off, so it is not used unless it is
+        // the only one.
+        guard let data = try? handle.read(upToCount: 512 * 1024) else { return nil }
+        let lines = data.split(separator: UInt8(ascii: "\n"))
+        guard !lines.isEmpty else { return nil }
+        let line = lines[min(skip, max(0, lines.count - 2))]
+        guard let object = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any],
               let path = (object["color"] ?? object["image"]) as? String,
               let source = CGImageSourceCreateWithURL(folder.appendingPathComponent(path) as CFURL, nil) else {
             return nil
