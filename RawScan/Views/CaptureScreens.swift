@@ -218,21 +218,6 @@ struct CaptureSettingsSheet<Content: View>: View {
     }
 }
 
-/// TrueDepth scan settings, opened with the gear next to the record button. Remembered between scans.
-struct TrueDepthSettingsSheet: View {
-    @Binding var screenLamp: Bool
-
-    var body: some View {
-        CaptureSettingsSheet {
-            Section {
-                Toggle("Screen as lamp", isOn: $screenLamp)
-            } footer: {
-                Text("The screen turns white at full brightness while recording, to light the object.")
-            }
-        }
-    }
-}
-
 /// LiDAR scan settings, opened with the gear next to the record button. Remembered between scans.
 struct LiDARSettingsSheet: View {
     @Binding var saveKeyframes: Bool
@@ -393,7 +378,6 @@ struct TrueDepthCaptureScreen: View {
     @State private var elapsed = 0
     @State private var timer: Timer?
     @AppStorage("trueDepthScreenLamp") private var screenLamp = true
-    @State private var showSettings = false
     @State private var lampIsOn = false
     @State private var lampWasUsed = false
     @State private var savedBrightness: CGFloat?
@@ -442,8 +426,19 @@ struct TrueDepthCaptureScreen: View {
                         ZStack {
                             RecordButton(isRecording: false) { startCountdown() }
                                 .disabled(countdown != nil)
-                            SettingsGearButton { showSettings = true }
-                                .disabled(countdown != nil)
+                            HStack {
+                                Spacer()
+                                Button { screenLamp.toggle() } label: {
+                                    Image(systemName: screenLamp ? "flashlight.on.fill" : "flashlight.off.fill")
+                                        .font(.system(size: 20, weight: .semibold))
+                                }
+                                .buttonStyle(RoundIconButtonStyle(isOn: screenLamp))
+                                .scaleEffect(1.2)
+                                .accessibilityLabel(Text("Screen as lamp"))
+                                .accessibilityValue(screenLamp ? Text("On") : Text("Off"))
+                            }
+                            .padding(.trailing, 12)
+                            .disabled(countdown != nil)
                         }
                     case .recording:
                         HStack {
@@ -462,9 +457,6 @@ struct TrueDepthCaptureScreen: View {
                 .padding()
                 .capturePanel()
             }
-        }
-        .sheet(isPresented: $showSettings) {
-            TrueDepthSettingsSheet(screenLamp: $screenLamp)
         }
         .onAppear {
             recorder.configure()
