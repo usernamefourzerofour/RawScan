@@ -11,8 +11,9 @@ struct LiDARCaptureScreen: View {
     let onFinish: (CaptureResult) -> Void
     let onCancel: () -> Void
     let onError: (String) -> Void
-    @State private var saveKeyframes = true
+    @AppStorage("lidarSaveKeyframes") private var saveKeyframes = true
     @AppStorage("lidarPhotoRate") private var photoRate: PhotoRate = .normal
+    @State private var showSettings = false
     @State private var recordStart: Date?
     @State private var photoFlash = false
     @StateObject private var torch = TorchController()
@@ -52,35 +53,28 @@ struct LiDARCaptureScreen: View {
                 VStack(spacing: 12) {
                     switch session.state {
                     case .ready:
-                        Toggle(isOn: $saveKeyframes) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Also save photos and depth")
-                                (saveKeyframes
-                                    ? Text("A photo with a depth map about once a second, and sharp full-resolution photos. Needed for playback.")
-                                    : Text("Only the 3D mesh is saved. Smaller files, but no photos and no playback."))
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        .padding(.horizontal)
-                        if saveKeyframes {
-                            VStack(alignment: .leading, spacing: 6) {
-                                Text("Sharp photos")
-                                    .font(.subheadline)
-                                Picker("Sharp photos", selection: $photoRate) {
-                                    ForEach(PhotoRate.allCases) { Text($0.label).tag($0) }
-                                }
-                                .pickerStyle(.segmented)
-                                Text(photoRate.caption)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                            .padding(.horizontal)
-                        }
                         Text("Move slowly. Walk along walls and look at the floor and ceiling now and then.")
                             .font(.footnote)
                             .multilineTextAlignment(.center)
-                        RecordButton(isRecording: false) { startRecording() }
+                        (saveKeyframes
+                            ? Text("Photos and depth: on · Sharp photos: \(photoRate.label)")
+                            : Text("Photos and depth: off"))
+                            .font(Theme.mono(12))
+                            .foregroundStyle(Theme.secondary)
+                        ZStack {
+                            RecordButton(isRecording: false) { startRecording() }
+                            HStack {
+                                Spacer()
+                                Button { showSettings = true } label: {
+                                    Image(systemName: "gearshape.fill")
+                                        .font(.system(size: 20, weight: .semibold))
+                                }
+                                .buttonStyle(RoundIconButtonStyle(isOn: false))
+                                .scaleEffect(1.2)
+                                .accessibilityLabel(Text("Scan settings"))
+                            }
+                            .padding(.trailing, 12)
+                        }
                     case .recording:
                         HStack {
                             StatValue(label: "Mesh pieces", value: "\(session.meshAnchorCount)")
@@ -135,6 +129,9 @@ struct LiDARCaptureScreen: View {
             WatchLink.shared.send(state: watchState)
         }
         .onChange(of: watchState) { WatchLink.shared.send(state: watchState) }
+        .sheet(isPresented: $showSettings) {
+            LiDARSettingsSheet(saveKeyframes: $saveKeyframes, photoRate: $photoRate)
+        }
         .onChange(of: session.photoCount) { _, count in
             guard count > 0 else { return }
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -191,6 +188,50 @@ struct LiDARCaptureScreen: View {
             state.detail = message
         }
         return state
+    }
+}
+
+/// LiDAR scan settings, opened with the gear next to the record button. Remembered between scans.
+struct LiDARSettingsSheet: View {
+    @Binding var saveKeyframes: Bool
+    @Binding var photoRate: PhotoRate
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Toggle("Also save photos and depth", isOn: $saveKeyframes)
+                } footer: {
+                    saveKeyframes
+                        ? Text("A photo with a depth map about once a second, and sharp full-resolution photos. Needed for playback.")
+                        : Text("Only the 3D mesh is saved. Smaller files, but no photos and no playback.")
+                }
+                if saveKeyframes {
+                    Section {
+                        Picker("Sharp photos", selection: $photoRate) {
+                            ForEach(PhotoRate.allCases) { Text($0.label).tag($0) }
+                        }
+                        .pickerStyle(.segmented)
+                    } header: {
+                        Text("Sharp photos")
+                    } footer: {
+                        Text(photoRate.caption)
+                    }
+                }
+            }
+            .scrollContentBackground(.hidden)
+            .background(Theme.background)
+            .navigationTitle("Scan settings")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+        .presentationDetents([.medium])
+        .preferredColorScheme(.dark)
     }
 }
 
