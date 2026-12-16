@@ -241,20 +241,20 @@ struct LiDARSettingsSheet: View {
     var body: some View {
         CaptureSettingsSheet {
             Section {
-                Toggle("Also save photos and depth", isOn: $saveKeyframes)
+                Toggle("Save images along with mesh", isOn: $saveKeyframes)
             } footer: {
                 saveKeyframes
-                    ? Text("A photo with a depth map about once a second, and sharp full-resolution photos. Needed for playback.")
-                    : Text("Only the 3D mesh is saved. Smaller files, but no photos and no playback.")
+                    ? Text("Photos with depth and pose. Needed for playback and textures.")
+                    : Text("Only the 3D mesh. Smaller files, no playback.")
             }
             if saveKeyframes {
                 Section {
-                    Picker("Sharp photos", selection: $photoRate) {
+                    Picker("Full-res images", selection: $photoRate) {
                         ForEach(PhotoRate.allCases) { Text($0.label).tag($0) }
                     }
                     .pickerStyle(.segmented)
                 } header: {
-                    Text("Sharp photos")
+                    Text("Full-res images")
                 } footer: {
                     Text(photoRate.caption)
                 }
