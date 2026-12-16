@@ -241,7 +241,7 @@ struct LiDARSettingsSheet: View {
     var body: some View {
         CaptureSettingsSheet {
             Section {
-                Toggle("Save images along with mesh", isOn: $saveKeyframes)
+                Toggle("Save photos along with mesh", isOn: $saveKeyframes)
             } footer: {
                 saveKeyframes
                     ? Text("Photos with depth and pose. Needed for playback and textures.")
@@ -249,12 +249,12 @@ struct LiDARSettingsSheet: View {
             }
             if saveKeyframes {
                 Section {
-                    Picker("Image settings", selection: $photoRate) {
+                    Picker("Photo settings", selection: $photoRate) {
                         ForEach(PhotoRate.allCases) { Text($0.label).tag($0) }
                     }
                     .pickerStyle(.segmented)
                 } header: {
-                    Text("Image settings")
+                    Text("Photo settings")
                 } footer: {
                     Text(photoRate.caption)
                 }
