@@ -63,17 +63,7 @@ struct LiDARCaptureScreen: View {
                             .foregroundStyle(Theme.secondary)
                         ZStack {
                             RecordButton(isRecording: false) { startRecording() }
-                            HStack {
-                                Spacer()
-                                Button { showSettings = true } label: {
-                                    Image(systemName: "gearshape.fill")
-                                        .font(.system(size: 20, weight: .semibold))
-                                }
-                                .buttonStyle(RoundIconButtonStyle(isOn: false))
-                                .scaleEffect(1.2)
-                                .accessibilityLabel(Text("Scan settings"))
-                            }
-                            .padding(.trailing, 12)
+                            SettingsGearButton { showSettings = true }
                         }
                     case .recording:
                         HStack {
@@ -191,47 +181,90 @@ struct LiDARCaptureScreen: View {
     }
 }
 
-/// LiDAR scan settings, opened with the gear next to the record button. Remembered between scans.
-struct LiDARSettingsSheet: View {
-    @Binding var saveKeyframes: Bool
-    @Binding var photoRate: PhotoRate
+/// The gear next to the record button that opens a capture mode's settings.
+struct SettingsGearButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        HStack {
+            Spacer()
+            Button(action: action) {
+                Image(systemName: "gearshape.fill")
+                    .font(.system(size: 20, weight: .semibold))
+            }
+            .buttonStyle(RoundIconButtonStyle(isOn: false))
+            .scaleEffect(1.2)
+            .accessibilityLabel(Text("Scan settings"))
+        }
+        .padding(.trailing, 12)
+    }
+}
+
+/// A half-height settings sheet in the dark look, with a Done button.
+struct CaptureSettingsSheet<Content: View>: View {
+    @ViewBuilder let content: Content
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         NavigationStack {
-            Form {
-                Section {
-                    Toggle("Also save photos and depth", isOn: $saveKeyframes)
-                } footer: {
-                    saveKeyframes
-                        ? Text("A photo with a depth map about once a second, and sharp full-resolution photos. Needed for playback.")
-                        : Text("Only the 3D mesh is saved. Smaller files, but no photos and no playback.")
-                }
-                if saveKeyframes {
-                    Section {
-                        Picker("Sharp photos", selection: $photoRate) {
-                            ForEach(PhotoRate.allCases) { Text($0.label).tag($0) }
-                        }
-                        .pickerStyle(.segmented)
-                    } header: {
-                        Text("Sharp photos")
-                    } footer: {
-                        Text(photoRate.caption)
+            Form { content }
+                .scrollContentBackground(.hidden)
+                .background(Theme.background)
+                .navigationTitle("Scan settings")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") { dismiss() }
                     }
                 }
-            }
-            .scrollContentBackground(.hidden)
-            .background(Theme.background)
-            .navigationTitle("Scan settings")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
-                }
-            }
         }
         .presentationDetents([.medium])
         .preferredColorScheme(.dark)
+    }
+}
+
+/// TrueDepth scan settings, opened with the gear next to the record button. Remembered between scans.
+struct TrueDepthSettingsSheet: View {
+    @Binding var screenLamp: Bool
+
+    var body: some View {
+        CaptureSettingsSheet {
+            Section {
+                Toggle("Screen as lamp", isOn: $screenLamp)
+            } footer: {
+                Text("The screen turns white at full brightness while recording, to light the object.")
+            }
+        }
+    }
+}
+
+/// LiDAR scan settings, opened with the gear next to the record button. Remembered between scans.
+struct LiDARSettingsSheet: View {
+    @Binding var saveKeyframes: Bool
+    @Binding var photoRate: PhotoRate
+
+    var body: some View {
+        CaptureSettingsSheet {
+            Section {
+                Toggle("Also save photos and depth", isOn: $saveKeyframes)
+            } footer: {
+                saveKeyframes
+                    ? Text("A photo with a depth map about once a second, and sharp full-resolution photos. Needed for playback.")
+                    : Text("Only the 3D mesh is saved. Smaller files, but no photos and no playback.")
+            }
+            if saveKeyframes {
+                Section {
+                    Picker("Sharp photos", selection: $photoRate) {
+                        ForEach(PhotoRate.allCases) { Text($0.label).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                } header: {
+                    Text("Sharp photos")
+                } footer: {
+                    Text(photoRate.caption)
+                }
+            }
+        }
     }
 }
 
@@ -364,7 +397,8 @@ struct TrueDepthCaptureScreen: View {
     @State private var countdown: Int?
     @State private var elapsed = 0
     @State private var timer: Timer?
-    @State private var screenLamp = true
+    @AppStorage("trueDepthScreenLamp") private var screenLamp = true
+    @State private var showSettings = false
     @State private var lampIsOn = false
     @State private var lampWasUsed = false
     @State private var savedBrightness: CGFloat?
@@ -410,9 +444,15 @@ struct TrueDepthCaptureScreen: View {
                         Text("Put the phone down with the screen facing the object, 20–50 cm away, and turn the object slowly. A sound marks start and stop. It records until you press stop, here or on the Apple Watch.")
                             .font(.footnote)
                             .multilineTextAlignment(.center)
-                        Toggle("Screen as lamp (white, full brightness)", isOn: $screenLamp)
-                        RecordButton(isRecording: false) { startCountdown() }
-                            .disabled(countdown != nil)
+                        (screenLamp ? Text("Screen lamp: on") : Text("Screen lamp: off"))
+                            .font(Theme.mono(12))
+                            .foregroundStyle(Theme.secondary)
+                        ZStack {
+                            RecordButton(isRecording: false) { startCountdown() }
+                                .disabled(countdown != nil)
+                            SettingsGearButton { showSettings = true }
+                                .disabled(countdown != nil)
+                        }
                     case .recording:
                         HStack {
                             StatValue(label: "Frames", value: "\(recorder.frameCount)")
@@ -430,6 +470,9 @@ struct TrueDepthCaptureScreen: View {
                 .padding()
                 .capturePanel()
             }
+        }
+        .sheet(isPresented: $showSettings) {
+            TrueDepthSettingsSheet(screenLamp: $screenLamp)
         }
         .onAppear {
             recorder.configure()
