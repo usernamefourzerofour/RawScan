@@ -2,6 +2,42 @@ import Foundation
 import ARKit
 import RealityKit
 
+/// How often LiDAR mode takes full-resolution photos by itself. The camera button works with every setting.
+enum PhotoRate: String, CaseIterable, Identifiable {
+    case manual, few, normal, many
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .manual: String(localized: "Manual")
+        case .few: String(localized: "Few")
+        case .normal: String(localized: "Normal")
+        case .many: String(localized: "Many")
+        }
+    }
+
+    var caption: String {
+        switch self {
+        case .manual: String(localized: "Only when you tap the camera.")
+        case .few: String(localized: "About every 2 seconds, about 2.5 MB a second.")
+        case .normal: String(localized: "About every second, about 5 MB a second.")
+        case .many: String(localized: "About twice a second, about 10 MB a second.")
+        }
+    }
+
+    /// Shortest time between automatic photos (seconds), and how far the phone must have moved or turned since
+    /// the last photo (meters, radians). nil: no automatic photos.
+    var automatic: (interval: TimeInterval, move: Float, turn: Float)? {
+        switch self {
+        case .manual: return nil
+        case .few: return (1.8, 0.15, 10 * .pi / 180)
+        case .normal: return (0.8, 0.08, 6 * .pi / 180)
+        case .many: return (0.4, 0.04, 3 * .pi / 180)
+        }
+    }
+}
+
 /// LiDAR capture: ARKit scene reconstruction plus a keyframe (image, depth, confidence, pose) about once a second,
 /// and sharp full-resolution photos with their pose (ARKit high-resolution frame capture).
 final class LiDARMeshSession: NSObject, ObservableObject, ARSessionDelegate {
@@ -19,6 +55,7 @@ final class LiDARMeshSession: NSObject, ObservableObject, ARSessionDelegate {
     let arView = ARView(frame: .zero, cameraMode: .ar, automaticallyConfigureSession: false)
     var captureKeyframes = true
     var keyframeInterval: TimeInterval = 1.0
+    var photoRate: PhotoRate = .normal
 
     private let folder: URL
     private let ioQueue = DispatchQueue(label: "rawscan.lidar.io")
@@ -26,7 +63,7 @@ final class LiDARMeshSession: NSObject, ObservableObject, ARSessionDelegate {
     private var lastKeyframeTime: TimeInterval = 0
     private var startedAt = Date()
 
-    // Full-resolution photos. Taken automatically about once a second while the phone moves slowly and has
+    // Full-resolution photos. Taken automatically at `photoRate` while the phone moves slowly and has
     // moved or turned since the last photo, or by hand with `takePhoto()`. Only one capture runs at a time.
     private var photosWriter: JSONLinesWriter?
     private var photoInFlight = false
@@ -41,11 +78,6 @@ final class LiDARMeshSession: NSObject, ObservableObject, ARSessionDelegate {
     /// Automatic photos are only taken below these smoothed speeds, to avoid motion blur.
     private let steadySpeed: Float = 0.3
     private let steadyAngularSpeed: Float = 0.6
-    /// Shortest time between automatic photos (seconds).
-    private let minPhotoInterval: TimeInterval = 0.8
-    /// How far it must have moved or turned since the last photo (meters, radians), so photos are not repeated.
-    private let minPhotoMove: Float = 0.08
-    private let minPhotoTurn: Float = 6 * .pi / 180
 
     init(folder: URL) {
         self.folder = folder
@@ -232,11 +264,11 @@ final class LiDARMeshSession: NSObject, ObservableObject, ARSessionDelegate {
     }
 
     private func shouldTakeAutomaticPhoto(transform: simd_float4x4, timestamp: TimeInterval) -> Bool {
-        guard !photoInFlight, photosWriter != nil,
+        guard !photoInFlight, photosWriter != nil, let rate = photoRate.automatic,
               let smoothedSpeed, smoothedSpeed < steadySpeed, smoothedAngularSpeed < steadyAngularSpeed,
-              timestamp - lastPhotoTimestamp >= minPhotoInterval else { return false }
+              timestamp - lastPhotoTimestamp >= rate.interval else { return false }
         guard let last = lastPhotoTransform else { return true }
-        return Self.distance(last, transform) >= minPhotoMove || Self.angle(last, transform) >= minPhotoTurn
+        return Self.distance(last, transform) >= rate.move || Self.angle(last, transform) >= rate.turn
     }
 
     private func capturePhoto(trigger: String) {

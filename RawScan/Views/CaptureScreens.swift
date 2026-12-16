@@ -12,6 +12,7 @@ struct LiDARCaptureScreen: View {
     let onCancel: () -> Void
     let onError: (String) -> Void
     @State private var saveKeyframes = true
+    @AppStorage("lidarPhotoRate") private var photoRate: PhotoRate = .normal
     @State private var recordStart: Date?
     @State private var photoFlash = false
     @StateObject private var torch = TorchController()
@@ -50,13 +51,27 @@ struct LiDARCaptureScreen: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("Also save photos and depth")
                                 (saveKeyframes
-                                    ? Text("Sharp full-resolution photos and a photo with a depth map about once a second. Needed for playback.")
+                                    ? Text("A photo with a depth map about once a second, and sharp full-resolution photos. Needed for playback.")
                                     : Text("Only the 3D mesh is saved. Smaller files, but no photos and no playback."))
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }
                         }
                         .padding(.horizontal)
+                        if saveKeyframes {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text("Sharp photos")
+                                    .font(.subheadline)
+                                Picker("Sharp photos", selection: $photoRate) {
+                                    ForEach(PhotoRate.allCases) { Text($0.label).tag($0) }
+                                }
+                                .pickerStyle(.segmented)
+                                Text(photoRate.caption)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .padding(.horizontal)
+                        }
                         Text("Move slowly. Walk along walls and look at the floor and ceiling now and then.")
                             .font(.footnote)
                             .multilineTextAlignment(.center)
@@ -68,7 +83,9 @@ struct LiDARCaptureScreen: View {
                             StatValue(label: "Photos", value: saveKeyframes ? "\(session.photoCount)" : "–")
                         }
                         if saveKeyframes {
-                            Text("Move slowly for sharp photos, about one a second. Tap the camera for an extra one.")
+                            (photoRate == .manual
+                                ? Text("Tap the camera to take a sharp photo.")
+                                : Text("Move slowly for sharp photos. Tap the camera for an extra one."))
                                 .font(.footnote)
                                 .foregroundStyle(Theme.secondary)
                                 .multilineTextAlignment(.center)
@@ -134,6 +151,7 @@ struct LiDARCaptureScreen: View {
 
     private func startRecording() {
         session.captureKeyframes = saveKeyframes
+        session.photoRate = photoRate
         torch.markRecordingStart()
         recordStart = Date()
         session.record()
