@@ -407,6 +407,18 @@ struct TrueDepthCaptureScreen: View {
                     setLamp(false)
                     recorder.cancel()
                     onCancel()
+                } trailing: {
+                    // The screen lamp, in the same place and style as the torch in LiDAR mode.
+                    Button {
+                        screenLamp.toggle()
+                        if recorder.state == .recording { setLamp(screenLamp) }
+                    } label: {
+                        Image(systemName: screenLamp ? "flashlight.on.fill" : "flashlight.off.fill")
+                            .font(.system(size: 16, weight: .semibold))
+                    }
+                    .buttonStyle(RoundIconButtonStyle(isOn: screenLamp))
+                    .disabled(countdown != nil)
+                    .accessibilityLabel(screenLamp ? Text("Turn screen lamp off") : Text("Turn screen lamp on"))
                 }
                 Spacer()
                 if let countdown {
@@ -423,23 +435,8 @@ struct TrueDepthCaptureScreen: View {
                         Text("Screen toward the object, 20–50 cm away. Turn it slowly.")
                             .font(.footnote)
                             .multilineTextAlignment(.center)
-                        ZStack {
-                            RecordButton(isRecording: false) { startCountdown() }
-                                .disabled(countdown != nil)
-                            HStack {
-                                Spacer()
-                                Button { screenLamp.toggle() } label: {
-                                    Image(systemName: screenLamp ? "flashlight.on.fill" : "flashlight.off.fill")
-                                        .font(.system(size: 20, weight: .semibold))
-                                }
-                                .buttonStyle(RoundIconButtonStyle(isOn: screenLamp))
-                                .scaleEffect(1.2)
-                                .accessibilityLabel(Text("Screen as lamp"))
-                                .accessibilityValue(screenLamp ? Text("On") : Text("Off"))
-                            }
-                            .padding(.trailing, 12)
+                        RecordButton(isRecording: false) { startCountdown() }
                             .disabled(countdown != nil)
-                        }
                     case .recording:
                         HStack {
                             StatValue(label: "Frames", value: "\(recorder.frameCount)")
