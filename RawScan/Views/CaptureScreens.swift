@@ -249,12 +249,12 @@ struct LiDARSettingsSheet: View {
             }
             if saveKeyframes {
                 Section {
-                    Picker("Full-res images", selection: $photoRate) {
+                    Picker("Image settings", selection: $photoRate) {
                         ForEach(PhotoRate.allCases) { Text($0.label).tag($0) }
                     }
                     .pickerStyle(.segmented)
                 } header: {
-                    Text("Full-res images")
+                    Text("Image settings")
                 } footer: {
                     Text(photoRate.caption)
                 }
