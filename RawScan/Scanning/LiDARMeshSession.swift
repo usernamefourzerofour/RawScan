@@ -51,6 +51,9 @@ final class LiDARMeshSession: NSObject, ObservableObject, ARSessionDelegate {
     @Published private(set) var meshAnchorCount = 0
     /// Full-resolution photos saved in this recording.
     @Published private(set) var photoCount = 0
+    /// Viewfinder guide for automatic photos: whether the phone moves slowly enough for a sharp photo.
+    enum PhotoGuide { case hidden, steady, tooFast }
+    @Published private(set) var photoGuide: PhotoGuide = .hidden
 
     let arView = ARView(frame: .zero, cameraMode: .ar, automaticallyConfigureSession: false)
     var captureKeyframes = true
@@ -155,6 +158,7 @@ final class LiDARMeshSession: NSObject, ObservableObject, ARSessionDelegate {
         // A photo that arrives after this is dropped.
         photosWriter?.close()
         photosWriter = nil
+        photoGuide = .hidden
 
         ioQueue.async {
             do {
@@ -201,6 +205,7 @@ final class LiDARMeshSession: NSObject, ObservableObject, ARSessionDelegate {
         guard state == .recording, captureKeyframes, case .normal = frame.camera.trackingState else {
             previousTransform = nil
             smoothedSpeed = nil
+            setPhotoGuide(.hidden)
             return
         }
         if frame.timestamp - lastKeyframeTime >= keyframeInterval {
@@ -208,6 +213,7 @@ final class LiDARMeshSession: NSObject, ObservableObject, ARSessionDelegate {
             saveKeyframe(frame)
         }
         updateSpeed(transform: frame.camera.transform, timestamp: frame.timestamp)
+        updatePhotoGuide()
         if shouldTakeAutomaticPhoto(transform: frame.camera.transform, timestamp: frame.timestamp) {
             capturePhoto(trigger: "auto")
         }
@@ -261,6 +267,24 @@ final class LiDARMeshSession: NSObject, ObservableObject, ARSessionDelegate {
             smoothedSpeed = speed
             smoothedAngularSpeed = angularSpeed
         }
+    }
+
+    /// Too fast above the photo limits; steady again only clearly below them, so the guide does not flicker.
+    private func updatePhotoGuide() {
+        guard photoRate.automatic != nil, photosWriter != nil, let smoothedSpeed else {
+            setPhotoGuide(.hidden)
+            return
+        }
+        if smoothedSpeed >= steadySpeed || smoothedAngularSpeed >= steadyAngularSpeed {
+            setPhotoGuide(.tooFast)
+        } else if photoGuide != .tooFast
+                    || (smoothedSpeed < 0.8 * steadySpeed && smoothedAngularSpeed < 0.8 * steadyAngularSpeed) {
+            setPhotoGuide(.steady)
+        }
+    }
+
+    private func setPhotoGuide(_ guide: PhotoGuide) {
+        if photoGuide != guide { photoGuide = guide }
     }
 
     private func shouldTakeAutomaticPhoto(transform: simd_float4x4, timestamp: TimeInterval) -> Bool {

@@ -30,6 +30,11 @@ struct LiDARCaptureScreen: View {
             ARViewContainer(arView: session.arView)
                 .ignoresSafeArea()
 
+            if session.state == .recording && session.photoGuide != .hidden {
+                PhotoGuideView(tooFast: session.photoGuide == .tooFast)
+                    .allowsHitTesting(false)
+            }
+
             VStack {
                 CaptureTopBar(title: ScanMode.lidarMesh.title, showCancel: session.state != .exporting,
                               recordingSince: session.state == .recording ? recordStart : nil) {
@@ -85,7 +90,7 @@ struct LiDARCaptureScreen: View {
                         if saveKeyframes {
                             (photoRate == .manual
                                 ? Text("Tap the camera to take a sharp photo.")
-                                : Text("Move slowly for sharp photos. Tap the camera for an extra one."))
+                                : Text("Keep the brackets lime for sharp photos. Tap the camera for an extra one."))
                                 .font(.footnote)
                                 .foregroundStyle(Theme.secondary)
                                 .multilineTextAlignment(.center)
@@ -186,6 +191,47 @@ struct LiDARCaptureScreen: View {
             state.detail = message
         }
         return state
+    }
+}
+
+/// Viewfinder guide for automatic photos: lime corner brackets while the phone moves slowly enough for a sharp
+/// photo, red with "Slow down" while it moves too fast.
+struct PhotoGuideView: View {
+    let tooFast: Bool
+
+    var body: some View {
+        let color = tooFast ? Theme.recording : Theme.accent
+        VStack(spacing: 10) {
+            ViewfinderBrackets()
+                .stroke(color, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                .frame(width: 150, height: 150)
+            (tooFast ? Text("Slow down") : Text("Steady"))
+                .font(Theme.mono(13, weight: .semibold))
+                .foregroundStyle(tooFast ? Theme.text : Theme.background)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(color.opacity(tooFast ? 0.85 : 0.9), in: Capsule())
+        }
+        .opacity(tooFast ? 1 : 0.7)
+        .animation(.easeInOut(duration: 0.2), value: tooFast)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// Four corner brackets of a square, like a camera viewfinder.
+struct ViewfinderBrackets: Shape {
+    func path(in rect: CGRect) -> Path {
+        let arm = min(rect.width, rect.height) * 0.22
+        var path = Path()
+        for (corner, dx, dy) in [(CGPoint(x: rect.minX, y: rect.minY), 1.0, 1.0),
+                                 (CGPoint(x: rect.maxX, y: rect.minY), -1.0, 1.0),
+                                 (CGPoint(x: rect.minX, y: rect.maxY), 1.0, -1.0),
+                                 (CGPoint(x: rect.maxX, y: rect.maxY), -1.0, -1.0)] {
+            path.move(to: CGPoint(x: corner.x + dx * arm, y: corner.y))
+            path.addLine(to: corner)
+            path.addLine(to: CGPoint(x: corner.x, y: corner.y + dy * arm))
+        }
+        return path
     }
 }
 
