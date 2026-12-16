@@ -53,14 +53,9 @@ struct LiDARCaptureScreen: View {
                 VStack(spacing: 12) {
                     switch session.state {
                     case .ready:
-                        Text("Move slowly. Walk along walls and look at the floor and ceiling now and then.")
+                        Text("Move slowly along walls, floor and ceiling.")
                             .font(.footnote)
                             .multilineTextAlignment(.center)
-                        (saveKeyframes
-                            ? Text("Photos and depth: on · Sharp photos: \(photoRate.label)")
-                            : Text("Photos and depth: off"))
-                            .font(Theme.mono(12))
-                            .foregroundStyle(Theme.secondary)
                         ZStack {
                             RecordButton(isRecording: false) { startRecording() }
                             SettingsGearButton { showSettings = true }
@@ -73,10 +68,10 @@ struct LiDARCaptureScreen: View {
                         }
                         if saveKeyframes {
                             (photoRate == .manual
-                                ? Text("Tap the camera to take a sharp photo. Lime on the mesh is already in a photo.")
-                                : Text("Keep the brackets lime for sharp photos. Lime on the mesh is already in a photo."))
+                                ? Text("Tap the camera for a sharp photo.")
+                                : Text("Lime on the mesh is already in a photo."))
                                 .font(.footnote)
-                                .foregroundStyle(Theme.secondary)
+                                .foregroundStyle(.white.opacity(0.8))
                                 .multilineTextAlignment(.center)
                         }
                         ZStack {
@@ -441,12 +436,9 @@ struct TrueDepthCaptureScreen: View {
                 VStack(spacing: 12) {
                     switch recorder.state {
                     case .ready:
-                        Text("Put the phone down with the screen facing the object, 20–50 cm away, and turn the object slowly. A sound marks start and stop. It records until you press stop, here or on the Apple Watch.")
+                        Text("Screen toward the object, 20–50 cm away. Turn it slowly.")
                             .font(.footnote)
                             .multilineTextAlignment(.center)
-                        (screenLamp ? Text("Screen lamp: on") : Text("Screen lamp: off"))
-                            .font(Theme.mono(12))
-                            .foregroundStyle(Theme.secondary)
                         ZStack {
                             RecordButton(isRecording: false) { startCountdown() }
                                 .disabled(countdown != nil)
@@ -725,10 +717,10 @@ struct StatValue: View {
             Text(label)
                 .textCase(.uppercase)
                 .font(Theme.mono(11))
-                .foregroundStyle(Theme.secondary)
+                .foregroundStyle(.white.opacity(0.7))
             Text(value)
                 .font(Theme.mono(18))
-                .foregroundStyle(Theme.text)
+                .foregroundStyle(.white)
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
         }
@@ -756,12 +748,19 @@ struct RecordButton: View {
 }
 
 extension View {
-    /// The dark bottom panel on the capture screens.
+    /// The bottom controls on the capture screens: no box, just a soft shade over the camera image so white
+    /// text stays readable.
     func capturePanel() -> some View {
-        padding(18)
-            .background(Theme.background.opacity(0.9), in: RoundedRectangle(cornerRadius: 24))
-            .overlay(RoundedRectangle(cornerRadius: 24).strokeBorder(Theme.line, lineWidth: 1))
-            .padding(.horizontal, 12)
+        foregroundStyle(.white)
+            .shadow(color: .black.opacity(0.35), radius: 6, y: 1)
+            .padding(.horizontal, 20)
+            .padding(.top, 28)
             .padding(.bottom, 8)
+            .frame(maxWidth: .infinity)
+            .background(
+                LinearGradient(colors: [.clear, .black.opacity(0.55)], startPoint: .top, endPoint: .bottom)
+                    .ignoresSafeArea(edges: .bottom)
+                    .allowsHitTesting(false)
+            )
     }
 }

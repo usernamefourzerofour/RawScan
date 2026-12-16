@@ -64,7 +64,7 @@ struct ContentView: View {
             } else {
                 VStack(spacing: 0) {
                     ForEach(Array(store.scans.enumerated()), id: \.element.id) { index, record in
-                        if index > 0 { Theme.line.frame(height: 1) }
+                        if index > 0 { Theme.line.frame(height: 0.5).padding(.leading, 84) }
                         Button { path.append(record) } label: {
                             ScanRow(record: record)
                         }
@@ -78,7 +78,7 @@ struct ContentView: View {
                 }
                 .card()
             }
-            Text("Scans stay on this iPhone. Export a scan as a ZIP to open it on a computer or share it. They are also in the Files app under On My iPhone › RawScan. Touch and hold a scan to delete it.")
+            Text("Stored on this iPhone, also in Files › RawScan. Touch and hold to delete.")
                 .font(.footnote)
                 .foregroundStyle(Theme.secondary)
         }
@@ -109,14 +109,12 @@ struct ModeCard: View {
                 }
                 Spacer(minLength: 0)
                 Image(systemName: "chevron.right")
-                    .font(.headline)
-                    .foregroundStyle(Theme.accent)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Theme.secondary)
             }
             .padding(18)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Theme.surface, in: RoundedRectangle(cornerRadius: 18))
-            .overlay(RoundedRectangle(cornerRadius: 18)
-                .strokeBorder(mode.isSupported ? Theme.accent : Theme.line, lineWidth: 1))
             .opacity(mode.isSupported ? 1 : 0.45)
         }
         .buttonStyle(.plain)
@@ -165,7 +163,6 @@ extension View {
     /// A dark card with a thin border.
     func card() -> some View {
         background(Theme.surface, in: RoundedRectangle(cornerRadius: 18))
-            .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(Theme.line, lineWidth: 1))
     }
 }
 
