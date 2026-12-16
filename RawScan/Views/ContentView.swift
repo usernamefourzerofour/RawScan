@@ -7,15 +7,59 @@ struct ContentView: View {
 
     var body: some View {
         NavigationStack(path: $path) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 28) {
+            // A list (not a scroll view) so scans can be swiped to delete.
+            List {
+                Section {
                     header
-                    newScan
-                    recent
+                        .listRowBackground(Color.clear)
+                        .listRowInsets(EdgeInsets(top: 12, leading: 4, bottom: 0, trailing: 4))
                 }
-                .padding(.horizontal, 20)
-                .padding(.bottom, 32)
+                Section {
+                    ForEach(ScanMode.allCases) { mode in
+                        ModeCard(mode: mode) { activeMode = mode }
+                            .listRowBackground(Color.clear)
+                            .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0))
+                            .listRowSeparator(.hidden)
+                    }
+                } header: {
+                    SectionLabel("New scan")
+                }
+                Section {
+                    if store.scans.isEmpty {
+                        Text("No scans yet.")
+                            .foregroundStyle(Theme.secondary)
+                            .listRowBackground(Theme.surface)
+                    } else {
+                        ForEach(store.scans) { record in
+                            Button { path.append(record) } label: {
+                                ScanRow(record: record)
+                            }
+                            .buttonStyle(.plain)
+                            .listRowInsets(EdgeInsets())
+                            .listRowBackground(Theme.surface)
+                            .listRowSeparatorTint(Theme.line)
+                            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                                Button(role: .destructive) { store.delete(record) } label: {
+                                    Label("Delete", systemImage: "trash")
+                                }
+                            }
+                            .contextMenu {
+                                Button(role: .destructive) { store.delete(record) } label: {
+                                    Label("Delete", systemImage: "trash")
+                                }
+                            }
+                        }
+                    }
+                } header: {
+                    SectionLabel("Scans", trailing: String(localized: "\(store.scans.count) scans"))
+                } footer: {
+                    Text("Stored on this iPhone, also in Files › RawScan. Swipe left to delete.")
+                        .font(.footnote)
+                        .foregroundStyle(Theme.secondary)
+                }
             }
+            .listStyle(.insetGrouped)
+            .scrollContentBackground(.hidden)
             .background(Theme.background.ignoresSafeArea())
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(for: ScanRecord.self) { record in
@@ -39,48 +83,6 @@ struct ContentView: View {
                 .font(.system(size: 34, weight: .bold))
                 .foregroundStyle(Theme.text)
             Spacer()
-        }
-        .padding(.top, 12)
-    }
-
-    private var newScan: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            SectionLabel("New scan")
-            ForEach(ScanMode.allCases) { mode in
-                ModeCard(mode: mode) { activeMode = mode }
-            }
-        }
-    }
-
-    private var recent: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            SectionLabel("Scans", trailing: String(localized: "\(store.scans.count) scans"))
-            if store.scans.isEmpty {
-                Text("No scans yet.")
-                    .foregroundStyle(Theme.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(16)
-                    .card()
-            } else {
-                VStack(spacing: 0) {
-                    ForEach(Array(store.scans.enumerated()), id: \.element.id) { index, record in
-                        if index > 0 { Theme.line.frame(height: 0.5).padding(.leading, 84) }
-                        Button { path.append(record) } label: {
-                            ScanRow(record: record)
-                        }
-                        .buttonStyle(.plain)
-                        .contextMenu {
-                            Button(role: .destructive) { store.delete(record) } label: {
-                                Label("Delete", systemImage: "trash")
-                            }
-                        }
-                    }
-                }
-                .card()
-            }
-            Text("Stored on this iPhone, also in Files › RawScan. Touch and hold to delete.")
-                .font(.footnote)
-                .foregroundStyle(Theme.secondary)
         }
     }
 }
