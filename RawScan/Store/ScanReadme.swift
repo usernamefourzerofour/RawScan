@@ -59,7 +59,8 @@ enum ScanReadme {
 
             photos.jsonl (only if full-resolution photos were taken)
               Sharp photos at the camera's full resolution (ARKit high-resolution frame capture), taken
-              automatically when the phone was held still and had moved since the last photo, or by hand.
+              automatically about once a second while the phone moved slowly and had moved or turned since
+              the last photo, or by hand.
               Use these for textures and detail; use the keyframes for depth and dense coverage.
               One JSON object per photo:
               index, timestamp (same clock as frames.jsonl), trigger ("auto" or "manual"), image,

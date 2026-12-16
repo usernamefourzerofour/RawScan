@@ -50,7 +50,7 @@ struct LiDARCaptureScreen: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("Also save photos and depth")
                                 (saveKeyframes
-                                    ? Text("Sharp full-resolution photos whenever you hold still, and a photo with a depth map about once a second. Needed for playback.")
+                                    ? Text("Sharp full-resolution photos and a photo with a depth map about once a second. Needed for playback.")
                                     : Text("Only the 3D mesh is saved. Smaller files, but no photos and no playback."))
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
@@ -68,7 +68,7 @@ struct LiDARCaptureScreen: View {
                             StatValue(label: "Photos", value: saveKeyframes ? "\(session.photoCount)" : "–")
                         }
                         if saveKeyframes {
-                            Text("Hold still for a moment to take a sharp photo, or tap the camera.")
+                            Text("Move slowly for sharp photos, about one a second. Tap the camera for an extra one.")
                                 .font(.footnote)
                                 .foregroundStyle(Theme.secondary)
                                 .multilineTextAlignment(.center)

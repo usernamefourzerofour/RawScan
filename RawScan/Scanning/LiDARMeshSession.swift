@@ -26,25 +26,26 @@ final class LiDARMeshSession: NSObject, ObservableObject, ARSessionDelegate {
     private var lastKeyframeTime: TimeInterval = 0
     private var startedAt = Date()
 
-    // Full-resolution photos. Taken automatically when the phone is held still and has moved since the last
-    // photo, or by hand with `takePhoto()`. Only one capture runs at a time.
+    // Full-resolution photos. Taken automatically about once a second while the phone moves slowly and has
+    // moved or turned since the last photo, or by hand with `takePhoto()`. Only one capture runs at a time.
     private var photosWriter: JSONLinesWriter?
     private var photoInFlight = false
     private var lastPhotoTimestamp: TimeInterval = 0
     private var lastPhotoTransform: simd_float4x4?
     private var previousTransform: simd_float4x4?
     private var previousTimestamp: TimeInterval = 0
-    private var stillSince: TimeInterval?
+    /// Smoothed camera speed (meters per second, radians per second); single frame-to-frame values jitter too much.
+    private var smoothedSpeed: Float?
+    private var smoothedAngularSpeed: Float = 0
 
-    /// The phone counts as still below these speeds (meters per second, radians per second).
-    private let stillSpeed: Float = 0.08
-    private let stillAngularSpeed: Float = 0.15
-    /// How long it must be still, and how long to wait between automatic photos (seconds).
-    private let stillDuration: TimeInterval = 0.3
-    private let minPhotoInterval: TimeInterval = 1.5
+    /// Automatic photos are only taken below these smoothed speeds, to avoid motion blur.
+    private let steadySpeed: Float = 0.3
+    private let steadyAngularSpeed: Float = 0.6
+    /// Shortest time between automatic photos (seconds).
+    private let minPhotoInterval: TimeInterval = 0.8
     /// How far it must have moved or turned since the last photo (meters, radians), so photos are not repeated.
-    private let minPhotoMove: Float = 0.2
-    private let minPhotoTurn: Float = 12 * .pi / 180
+    private let minPhotoMove: Float = 0.08
+    private let minPhotoTurn: Float = 6 * .pi / 180
 
     init(folder: URL) {
         self.folder = folder
@@ -67,7 +68,7 @@ final class LiDARMeshSession: NSObject, ObservableObject, ARSessionDelegate {
         lastKeyframeTime = 0
         lastPhotoTimestamp = 0
         lastPhotoTransform = nil
-        stillSince = nil
+        smoothedSpeed = nil
         photoCount = 0
         if captureKeyframes {
             try? FileManager.default.createDirectory(at: folder.appendingPathComponent("keyframes"),
@@ -167,14 +168,14 @@ final class LiDARMeshSession: NSObject, ObservableObject, ARSessionDelegate {
         sendWatchPreview(frame)
         guard state == .recording, captureKeyframes, case .normal = frame.camera.trackingState else {
             previousTransform = nil
-            stillSince = nil
+            smoothedSpeed = nil
             return
         }
         if frame.timestamp - lastKeyframeTime >= keyframeInterval {
             lastKeyframeTime = frame.timestamp
             saveKeyframe(frame)
         }
-        updateStillness(transform: frame.camera.transform, timestamp: frame.timestamp)
+        updateSpeed(transform: frame.camera.transform, timestamp: frame.timestamp)
         if shouldTakeAutomaticPhoto(transform: frame.camera.transform, timestamp: frame.timestamp) {
             capturePhoto(trigger: "auto")
         }
@@ -208,8 +209,8 @@ final class LiDARMeshSession: NSObject, ObservableObject, ARSessionDelegate {
         capturePhoto(trigger: "manual")
     }
 
-    /// Tracks how long the phone has been held still, from the camera pose of consecutive frames.
-    private func updateStillness(transform: simd_float4x4, timestamp: TimeInterval) {
+    /// Tracks a smoothed camera speed from the camera pose of consecutive frames.
+    private func updateSpeed(transform: simd_float4x4, timestamp: TimeInterval) {
         defer {
             previousTransform = transform
             previousTimestamp = timestamp
@@ -219,16 +220,20 @@ final class LiDARMeshSession: NSObject, ObservableObject, ARSessionDelegate {
         guard dt > 0 else { return }
         let speed = Self.distance(previous, transform) / dt
         let angularSpeed = Self.angle(previous, transform) / dt
-        if speed < stillSpeed && angularSpeed < stillAngularSpeed {
-            if stillSince == nil { stillSince = timestamp }
+        // Exponential average over roughly the last 0.2 s at 60 fps.
+        let k: Float = 0.08
+        if let smoothed = smoothedSpeed {
+            smoothedSpeed = smoothed + k * (speed - smoothed)
+            smoothedAngularSpeed += k * (angularSpeed - smoothedAngularSpeed)
         } else {
-            stillSince = nil
+            smoothedSpeed = speed
+            smoothedAngularSpeed = angularSpeed
         }
     }
 
     private func shouldTakeAutomaticPhoto(transform: simd_float4x4, timestamp: TimeInterval) -> Bool {
         guard !photoInFlight, photosWriter != nil,
-              let stillSince, timestamp - stillSince >= stillDuration,
+              let smoothedSpeed, smoothedSpeed < steadySpeed, smoothedAngularSpeed < steadyAngularSpeed,
               timestamp - lastPhotoTimestamp >= minPhotoInterval else { return false }
         guard let last = lastPhotoTransform else { return true }
         return Self.distance(last, transform) >= minPhotoMove || Self.angle(last, transform) >= minPhotoTurn
