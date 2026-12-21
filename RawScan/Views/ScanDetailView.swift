@@ -13,6 +13,8 @@ struct ScanDetailView: View {
     @State private var confirmDelete = false
     @State private var deleted = false
     @State private var showPlayback = false
+    @State private var completeFiles: [ScanStore.ExportFile]?
+    @State private var lightFiles: [ScanStore.ExportFile]?
 
     init(record: ScanRecord) {
         self.record = record
@@ -90,11 +92,21 @@ struct ScanDetailView: View {
 
             Section {
                 Menu {
-                    Button("One ZIP file") { exportZip(partMegabytes: nil) }
-                    Section("In parts, for apps with an upload limit") {
-                        ForEach([25, 50, 100, 250], id: \.self) { megabytes in
-                            Button("Parts of up to \(megabytes) MB") { exportZip(partMegabytes: megabytes) }
+                    if let lightFiles {
+                        Menu {
+                            exportButtons(files: completeFiles, light: false)
+                        } label: {
+                            Text("Complete scan")
+                            Text(sizeText(completeFiles))
                         }
+                        Menu {
+                            exportButtons(files: lightFiles, light: true)
+                        } label: {
+                            Text("Light: mesh and photos")
+                            Text("Without keyframes · \(sizeText(lightFiles))")
+                        }
+                    } else {
+                        exportButtons(files: completeFiles, light: false)
                     }
                 } label: {
                     if isZipping {
@@ -130,6 +142,7 @@ struct ScanDetailView: View {
             }
         }
         .onDisappear(perform: saveEdits)
+        .task { await loadExportSizes() }
     }
 
     private func saveEdits() {
@@ -137,8 +150,53 @@ struct ScanDetailView: View {
         store.update(record, name: name.isEmpty ? record.metadata.name : name, notes: notes)
     }
 
-    /// One ZIP, or with `partMegabytes` several ZIP parts of at most that size.
-    private func exportZip(partMegabytes: Int?) {
+    /// "One ZIP file" and the part sizes, each with how many ZIP files it gives.
+    @ViewBuilder
+    private func exportButtons(files: [ScanStore.ExportFile]?, light: Bool) -> some View {
+        Button {
+            exportZip(light: light, partMegabytes: nil)
+        } label: {
+            Text("One ZIP file")
+            if let files { Text(sizeText(files)) }
+        }
+        Section("In parts, for apps with an upload limit") {
+            ForEach([25, 50, 100, 250], id: \.self) { megabytes in
+                Button {
+                    exportZip(light: light, partMegabytes: megabytes)
+                } label: {
+                    Text("Parts under \(megabytes) MB")
+                    if let files {
+                        let count = ScanStore.planParts(files, maxBytes: ScanStore.partBudget(megabytes: megabytes)).count
+                        if count == 1 {
+                            Text("1 ZIP file")
+                        } else {
+                            Text("\(count) ZIP files")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func sizeText(_ files: [ScanStore.ExportFile]?) -> String {
+        guard let files else { return "…" }
+        return Int64(files.reduce(0) { $0 + $1.size }).formatted(.byteCount(style: .file))
+    }
+
+    /// Lists the files once, off the main thread, for the sizes and part counts in the export menu.
+    private func loadExportSizes() async {
+        let record = record
+        let result = await Task.detached(priority: .utility) { () -> ([ScanStore.ExportFile]?, [ScanStore.ExportFile]?) in
+            let complete = try? ScanStore.exportFiles(for: record, light: false)
+            let light = ScanStore.hasLightExport(record) ? try? ScanStore.exportFiles(for: record, light: true) : nil
+            return (complete, light)
+        }.value
+        completeFiles = result.0
+        lightFiles = result.1
+    }
+
+    /// One ZIP, or with `partMegabytes` several ZIP parts of at most that size. `light` leaves out keyframes/.
+    private func exportZip(light: Bool, partMegabytes: Int?) {
         saveEdits()
         isZipping = true
         errorText = nil
@@ -146,11 +204,9 @@ struct ScanDetailView: View {
         current.metadata.name = name
         current.metadata.notes = notes
         DispatchQueue.global(qos: .userInitiated).async {
-            let result = Result { () throws -> [URL] in
-                if let partMegabytes {
-                    return try store.makeZipParts(for: current, maxBytes: partMegabytes * 1_000_000)
-                }
-                return [try store.makeZip(for: current)]
+            let result = Result {
+                try store.makeZips(for: current, light: light,
+                                   maxBytes: partMegabytes.map { ScanStore.partBudget(megabytes: $0) })
             }
             DispatchQueue.main.async {
                 isZipping = false

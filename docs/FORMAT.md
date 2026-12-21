@@ -7,12 +7,20 @@ Source of truth: `RawScan/Store/ScanReadme.swift` (keep this file in sync).
 ### Export in parts
 
 For apps with an upload limit, a scan can also be exported as several ZIP files,
-`<folder>-part<N>of<M>.zip`, each at most about 25, 50, 100 or 250 MB (the user picks).
+`<folder>-part<N>of<M>.zip`, each under 25, 50, 100 or 250 MB (the user picks; the app aims 1 MB
+below, so a part also fits a limit of 100 MiB or exactly 100,000,000 bytes).
 Each part is a normal ZIP with the same top folder; unzip all parts into the same place to get the
 complete scan folder. No file is split or changed. Part 1 has every top-level file (`scan.json`,
 `README.txt`, mesh, `.jsonl` lists); the files in subfolders (`keyframes/`, `photos/`, …) follow in
 name order, and files of the same frame number stay in the same part. Every part also has
 `PARTS.txt` (export only, not in the scan folder), which says which part it is and how to join them.
+
+### Light export
+
+LiDAR scans with photos can also be exported "light" (`<folder>-light.zip`, or in parts
+`<folder>-light-part<N>of<M>.zip`): the same folder without `keyframes/`. `frames.jsonl` stays (camera
+poses), but the image, depth and confidence files it names are missing. Everything else is complete and
+unchanged. A light export has `LIGHT_EXPORT.txt` (export only, not in the scan folder) saying so.
 
 ## scan.json
 
