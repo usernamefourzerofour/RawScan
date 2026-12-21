@@ -17,6 +17,8 @@ targets:
     type: application
     platform: iOS
     sources: [RawScan, Shared]
+    scheme:
+      testTargets: [RawScanTests]
     dependencies:
       # The Apple Watch live viewer, embedded in the iPhone app.
       - target: RawScanWatch
@@ -63,3 +65,15 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: dk.erik.rawscan.watchkitapp
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+
+  RawScanTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [Tests]
+    dependencies:
+      - target: RawScan
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dk.erik.rawscan.tests
+        GENERATE_INFOPLIST_FILE: YES
+        TARGETED_DEVICE_FAMILY: "1"

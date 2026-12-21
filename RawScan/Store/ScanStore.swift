@@ -1,4 +1,5 @@
 import Foundation
+import Combine
 
 /// Keeps scans in `Documents/Scans/<folder>/`, one folder per scan with a `scan.json` and a `README.txt`.
 final class ScanStore: ObservableObject {
@@ -19,9 +20,9 @@ final class ScanStore: ObservableObject {
         return decoder
     }()
 
-    init() {
+    init(root directory: URL? = nil) {
         let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        root = documents.appendingPathComponent("Scans", isDirectory: true)
+        root = directory ?? documents.appendingPathComponent("Scans", isDirectory: true)
         try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         reload()
     }
@@ -205,80 +206,150 @@ final class ScanStore: ObservableObject {
         return parts
     }
 
-    /// Zips a scan with the system's built-in zipper (NSFileCoordinator `.forUploading`).
-    /// `light` leaves out keyframes/ and adds LIGHT_EXPORT.txt. With `maxBytes`, the scan is split into
-    /// several ZIP files (`<name>-part<N>of<M>.zip`, each with PARTS.txt) for apps that refuse large uploads;
-    /// unzipping all parts into one place gives the scan folder. Files are not changed or split.
-    func makeZips(for record: ScanRecord, light: Bool, maxBytes: Int?) throws -> [URL] {
-        let fileManager = FileManager.default
+    /// A multi-part LiDAR export starts with the mesh and a compact recording. The same pose
+    /// lists travel with each group of originals, so they can be located if part 1 is lost.
+    static func exportParts(_ files: [ExportFile], lidar: Bool, maxBytes: Int) -> [[ExportFile]] {
+        let estimatedBytes = files.reduce(4_000) { $0 + $1.size + 200 }
+        guard lidar, estimatedBytes > maxBytes, files.contains(where: { $0.path.contains("/") })
+        else { return planParts(files, maxBytes: maxBytes) }
+        let top = files.filter { !$0.path.contains("/") }
+        let common = top.filter { $0.path == "scan.json" || $0.path == "README.txt" || $0.path.hasSuffix(".jsonl") }
+        let budget = maxBytes - common.reduce(0) { $0 + $1.size + 200 }
+        let groups = planParts(files.filter { $0.path.contains("/") }, maxBytes: budget)
+        return [top] + groups.map { common + $0 }
+    }
+
+    /// Hard link immutable data only. Metadata in a staging folder must be a new file.
+    static func stage(_ path: String, from folder: URL, to root: URL) throws {
+        let fm = FileManager.default
+        let source = folder.appendingPathComponent(path)
+        let target = root.appendingPathComponent(path)
+        try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+        do {
+            try fm.linkItem(at: source, to: target)
+        } catch {
+            try fm.copyItem(at: source, to: target)
+        }
+    }
+
+    private enum ExportError: LocalizedError {
+        case tooLarge, noSamples, missingMesh
+        var errorDescription: String? {
+            switch self {
+            case .tooLarge:
+                return String(localized: "The mesh, metadata or a single frame exceeds this limit. Choose a larger part size or one full ZIP.")
+            case .missingMesh:
+                return String(localized: "The scan has no mesh. Export one complete ZIP to share the available data.")
+            case .noSamples:
+                return String(localized: "No readable camera images were found. Use the complete scan to export the available files.")
+            }
+        }
+    }
+
+    /// One untouched ZIP, a light export, a standalone base or a set of independently readable ZIPs.
+    func makeZips(for record: ScanRecord, light: Bool, maxBytes: Int?, baseOnly: Bool = false) throws -> [URL] {
+        let fm = FileManager.default
         let folder = record.folder.standardizedFileURL
         let name = folder.lastPathComponent
         let baseName = light ? name + "-light" : name
+        let output = fm.temporaryDirectory.appendingPathComponent("RawScan-export-" + UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: output, withIntermediateDirectories: true)
+        var finished = false
+        defer { if !finished { try? fm.removeItem(at: output) } }
 
-        if !light && maxBytes == nil {
-            let destination = fileManager.temporaryDirectory
-                .appendingPathComponent(baseName).appendingPathExtension("zip")
+        if !light && !baseOnly && maxBytes == nil {
+            let destination = output.appendingPathComponent(baseName + ".zip")
             try Self.zip(folder: folder, to: destination)
+            finished = true
             return [destination]
         }
 
         let files = try Self.exportFiles(for: record, light: light)
-        let parts = maxBytes.map { Self.planParts(files, maxBytes: $0) } ?? [files]
-        let lightNote = """
-            RawScan light export of scan \(name).
-            The folder keyframes/ (dense video frames with LiDAR depth, about one per second) was left out to
-            keep the export small. frames.jsonl is still included: it has the camera pose of every keyframe,
-            but the image, depth and confidence files it names are not in this export. Everything else
-            (scan.json, README.txt, mesh.obj, photos.jsonl and photos/) is complete and unchanged.
-
-            """
-
+        let lidar = record.metadata.mode == .lidarMesh
+        let parts: [[ExportFile]]
+        if baseOnly {
+            parts = [files.filter { !$0.path.contains("/") }]
+        } else if let maxBytes {
+            parts = Self.exportParts(files, lidar: lidar, maxBytes: maxBytes)
+        } else {
+            parts = [files]
+        }
+        let hasBase = lidar && (baseOnly || parts.count > 1)
+        if hasBase && !files.contains(where: { $0.path == "mesh.obj" && $0.size > 0 }) {
+            throw ExportError.missingMesh
+        }
         var urls: [URL] = []
-        for (index, partFiles) in parts.enumerated() {
+        for (index, entries) in parts.enumerated() {
             let number = index + 1
-            let staging = fileManager.temporaryDirectory
-                .appendingPathComponent("zip-part-\(UUID().uuidString)")
+            let isBase = hasBase && index == 0
+            let suffix = parts.count > 1 ? "-part\(number)of\(parts.count)" : ""
+            let destination = output.appendingPathComponent(baseName + suffix + (isBase ? "-base.zip" : ".zip"))
+            let staging = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? fm.removeItem(at: staging) }
             let root = staging.appendingPathComponent(name)
-            defer { try? fileManager.removeItem(at: staging) }
-            try fileManager.createDirectory(at: root, withIntermediateDirectories: true)
-            for file in partFiles {
-                let target = root.appendingPathComponent(file.path)
-                try fileManager.createDirectory(at: target.deletingLastPathComponent(),
-                                                withIntermediateDirectories: true)
-                // A hard link costs no space; copy if the file system refuses.
-                do {
-                    try fileManager.linkItem(at: folder.appendingPathComponent(file.path), to: target)
-                } catch {
-                    try fileManager.copyItem(at: folder.appendingPathComponent(file.path), to: target)
+            // Bound work before the first compression pass, then check actual ZIP bytes.
+            var limit = maxBytes.map { max(2, $0 / 220_000) }
+            while true {
+                try fm.createDirectory(at: root, withIntermediateDirectories: true)
+                for file in entries {
+                    if hasBase && (file.path == "scan.json" || file.path == "README.txt") { continue }
+                    try Self.stage(file.path, from: folder, to: root)
                 }
-            }
-            if light {
-                try lightNote.write(to: root.appendingPathComponent("LIGHT_EXPORT.txt"),
-                                    atomically: true, encoding: .utf8)
-            }
-            let destination: URL
-            if parts.count > 1 {
-                let note = """
-                    RawScan export, part \(number) of \(parts.count) of scan \(name).
-                    Unzip all \(parts.count) parts into the same folder. Together they make the complete scan \
-                    folder \(name)/; no file is split across parts. Part 1 has scan.json, README.txt, the mesh \
-                    and the .jsonl lists. The other parts hold more of the subfolders (keyframes/, photos/, ...), \
-                    in order; the files of one frame (same number) are always in the same part.
-                    This part has \(partFiles.count) files.
+                if hasBase {
+                    var metadata = record.metadata
+                    metadata.formatVersion = ScanMetadata.baseExportVersion
+                    if light { metadata.files.removeAll { $0.path == "keyframes/" } }
+                    metadata.files.append(ScanFile(path: "base.jsonl", description: "Posed previews in the base ZIP. Intrinsics match the resized JPEGs."))
+                    metadata.files.append(ScanFile(path: "base/", description: "Reduced colour images in the base ZIP. Binary depth and confidence use their original paths."))
+                    try write(metadata, to: root)
+                    try ScanReadme.base.write(to: root.appendingPathComponent("README.txt"), atomically: true, encoding: .utf8)
+                }
+                if light {
+                    try "Light export. The original keyframes/ folder is omitted. frames.jsonl retains the camera poses.\n"
+                        .write(to: root.appendingPathComponent("LIGHT_EXPORT.txt"), atomically: true, encoding: .utf8)
+                }
+                if parts.count > 1 {
+                    let instructions = hasBase
+                        ? "Part 1 (-base.zip) works alone. Later parts contain originals and pose lists. Matching binary files are identical."
+                        : "Part 1 contains the metadata. Files from the same frame are kept together."
+                    let note = """
+                        RawScan export of \(name), part \(number) of \(parts.count).
+                        \(instructions)
+                        For the full \(light ? "light " : "")export, merge the contents of all parts into the same scan folder.
 
-                    """
-                try note.write(to: root.appendingPathComponent("PARTS.txt"), atomically: true, encoding: .utf8)
-                destination = fileManager.temporaryDirectory
-                    .appendingPathComponent("\(baseName)-part\(number)of\(parts.count)")
-                    .appendingPathExtension("zip")
-            } else {
-                destination = fileManager.temporaryDirectory
-                    .appendingPathComponent(baseName).appendingPathExtension("zip")
+                        """
+                    try note.write(to: root.appendingPathComponent("PARTS.txt"), atomically: true, encoding: .utf8)
+                }
+
+                var samples = 0
+                if isBase {
+                    samples = try LiDARBase.write(from: folder, to: root, light: light, limit: limit)
+                    guard samples > 0 else { throw ExportError.noSamples }
+                }
+                try Self.zip(folder: root, to: destination)
+                guard let maxBytes else { break }
+                let attributes = try fm.attributesOfItem(atPath: destination.path)
+                let bytes = (attributes[.size] as? NSNumber)?.intValue ?? Int.max
+                guard bytes > maxBytes else { break }
+                // Retry from a clean staging folder. No stale previews, no silently oversized ZIPs.
+                guard isBase, samples > 1 else { throw ExportError.tooLarge }
+                let scaled = Int(Double(samples) * Double(maxBytes) / Double(bytes) * 0.90)
+                limit = max(1, min(samples * 2 / 3, scaled))
+                try fm.removeItem(at: root)
             }
-            try Self.zip(folder: root, to: destination)
             urls.append(destination)
         }
+        finished = true
         return urls
+    }
+
+    /// Each share owns exactly one temporary folder, even when several share sheets overlap.
+    static func removeExport(_ urls: [URL]) {
+        guard let directory = urls.first?.deletingLastPathComponent(),
+              directory.lastPathComponent.hasPrefix("RawScan-export-"),
+              directory.deletingLastPathComponent().standardizedFileURL == FileManager.default.temporaryDirectory.standardizedFileURL
+        else { return }
+        try? FileManager.default.removeItem(at: directory)
     }
 
     private static func zip(folder: URL, to destination: URL) throws {

@@ -33,6 +33,11 @@ Every scan is a folder (and a ZIP when exported) with:
 - `README.txt` – a plain-text description of the files, so an agent can understand the ZIP on its own
 - the raw data for the mode
 
+For a LiDAR recording, choose **Export as ZIP → Base only** to send the whole mesh, camera poses,
+smaller JPEGs and corresponding raw depth in one file. Pick the maximum size for the receiving app.
+For the original images too, split a complete or light export. Send the ZIP ending in `-base.zip`
+first. Each additional part carries the poses needed to place its images independently.
+
 The full format is in [docs/FORMAT.md](docs/FORMAT.md).
 
 ## Privacy
@@ -50,6 +55,9 @@ Requirements: Xcode 16 or later and [XcodeGen](https://github.com/yonaskolb/Xcod
 xcodegen generate
 open RawScan.xcodeproj
 ```
+
+Run **Product → Test** with the RawScan scheme on an iPhone simulator to check the LiDAR export
+using synthetic images and sensor buffers.
 
 The Xcode project and `Info.plist` are generated from `project.yml` and are not checked in.
 Scanning needs a real device; the simulator has no LiDAR or TrueDepth camera.

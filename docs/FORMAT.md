@@ -4,23 +4,55 @@ Each scan is a folder `Documents/Scans/<yyyyMMdd-HHmmss>-<mode>/` (exported as a
 The app writes the same text as `README.txt` into every scan, so an agent can read a ZIP on its own.
 Source of truth: `RawScan/Store/ScanReadme.swift` (keep this file in sync).
 
+### Standalone LiDAR base (version 4)
+
+Choose **Export as ZIP → Base only** on a LiDAR recording to share one `<folder>-base.zip`.
+It can also be created from an older recording. RawScan stages the export in a temporary directory.
+It leaves the capture and its version on the phone unchanged.
+
+- Start with `mesh.obj` and `base.jsonl`. The mesh is the entire original OBJ. The base also
+  includes `scan.json`, `README.txt` and the complete original `frames.jsonl` and `photos.jsonl`
+  where available. Those lists describe the original images, which may be absent.
+- `base.jsonl` describes **only the included previews**, one row per JPEG in timestamp order.
+  Each row keeps the source pose, timestamp and index. Use `sourceImage` as its unique key across
+  the two streams. `image` points into `base/` (`photo_NNNNNN.jpg` or `image_NNNNNN.jpg`).
+- JPEGs keep sensor orientation and measure at most 768 pixels on the long side. Both sets of
+  image dimensions in each preview row describe the reduced JPEG. The first and second rows of
+  its intrinsics are scaled from the original calibration width and height independently. Use
+  them directly for the preview. To project depth, multiply the first row by
+  `depthWidth / imageWidth` and the second by `depthHeight / imageHeight`.
+- `depth` and `confidence`, when present, reference the original unchanged binaries in
+  `photos/` or `keyframes/`. Missing JPEGs and invalid-length sensor buffers are excluded
+  from the preview list. Light bases use photos only. The original pose lists remain unmodified.
+- Large bases sample the sorted recording in evenly spaced groups, preferring frames with depth.
+  The app checks the compressed size and retries with fewer previews as needed. If the mesh,
+  metadata and one sample cannot fit, choose a larger limit or export a single complete ZIP.
+  The counts in `scan.json` refer to the original capture. Count lines in `base.jsonl` to get
+  the number of previews.
+
 ### Export in parts
 
-For apps with an upload limit, a scan can also be exported as several ZIP files,
-`<folder>-part<N>of<M>.zip`, each under 25, 50, 100 or 250 MB (the user picks; the app aims 1 MB
-below, so a part also fits a limit of 100 MiB or exactly 100,000,000 bytes).
-Each part is a normal ZIP with the same top folder; unzip all parts into the same place to get the
-complete scan folder. No file is split or changed. Part 1 has every top-level file (`scan.json`,
-`README.txt`, mesh, `.jsonl` lists); the files in subfolders (`keyframes/`, `photos/`, …) follow in
-name order, and files of the same frame number stay in the same part. Every part also has
-`PARTS.txt` (export only, not in the scan folder), which says which part it is and how to join them.
+Choose 25, 50, 100 or 250 MB. RawScan reserves 1 MB below the decimal limit, verifies the
+finished archives and keeps each original frame together. A scan that fits in one part is
+exported as a single ZIP. Otherwise each part is a normal ZIP with the same top folder and a
+`PARTS.txt` note. Merge their contents into the same folder in any order.
+
+For a split LiDAR recording, send `<folder>-part1of<M>-base.zip` first. It works alone as
+described above. Parts 2 through M (`<folder>-part<N>of<M>.zip`) add the original JPEGs and
+their corresponding sensor files. Each carries `scan.json`, `README.txt` and the original pose
+lists so its frames can be placed even if the base is unavailable. Use rows whose image file
+is present. Repeated depth and confidence files are byte-identical. The part number in
+`PARTS.txt` is local to that archive. The extra previews never overwrite the originals.
+
+RoomPlan and TrueDepth retain the original layout. Part 1 contains all top-level files and
+the numbered frame groups follow in order.
 
 ### Light export
 
 LiDAR scans with photos can also be exported "light" (`<folder>-light.zip`, or in parts
 `<folder>-light-part<N>of<M>.zip`): the same folder without `keyframes/`. `frames.jsonl` stays (camera
 poses), but the image, depth and confidence files it names are missing. Everything else is complete and
-unchanged. A light export has `LIGHT_EXPORT.txt` (export only, not in the scan folder) saying so.
+unchanged apart from the version 4 additions in a split LiDAR export. A light export has `LIGHT_EXPORT.txt` (export only, not in the scan folder) saying so.
 
 ## scan.json
 
@@ -58,6 +90,9 @@ None of these change the depth data: LiDAR and TrueDepth measure with their own 
 - 2: adds `lighting` to `scan.json`. Version 1 scans have no `lighting` field.
 - 3: `lidarMesh` scans can have full-resolution photos with their pose: `photos.jsonl` and `photos/`, and a
   `photos` count in `stats`. Nothing else changed; version 2 readers can ignore the new files.
+- 4: standalone LiDAR bases and their companion parts add the preview manifest and reduced images
+  described above. The version 3 example above represents a stored capture.
+  Version 4 exports retain the same JSON schema and describe the base files in `files`.
 
 ```text
 RawScan scan folder
@@ -69,6 +104,10 @@ merging and measuring are meant to happen afterwards, e.g. on a computer.
 
 Start with scan.json: mode, date, duration, device, notes from the user (often reference
 measurements taken with a tape measure; use them to check scale), the list of files and stats.
+If this scan came as several ZIP files (each with a PARTS.txt), unzip all parts into the same
+folder for the full export. A LiDAR base ZIP also works on its own. If there is a LIGHT_EXPORT.txt,
+keyframes/ was left out on purpose; read it.
+
 "lighting" says what light the app added: "ambient" (none), "torch" (the rear flash LED, at
 least part of the time; it moves with the phone) or "screen" (a white screen lit the object
 from the front). It affects the colour images only, not the depth.

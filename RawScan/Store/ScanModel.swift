@@ -97,6 +97,8 @@ struct DeviceInfo: Codable, Hashable {
 struct ScanMetadata: Codable, Hashable {
     /// 2: adds `lighting`. Version 1 scans have no `lighting` field.
     /// 3: lidarMesh scans can have full-resolution photos (`photos.jsonl`, `photos/`).
+    /// 4: transient LiDAR exports with a standalone base. Stored captures remain unchanged.
+    static let baseExportVersion = 4
     var formatVersion: Int = 3
     var id: UUID
     var name: String

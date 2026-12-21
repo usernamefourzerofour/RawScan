@@ -7,6 +7,33 @@ enum ScanReadme {
         common + "\n" + specific(for: mode)
     }
 
+    /// Only written into the temporary ZIP staging folder, including when sharing older scans.
+    static var base: String {
+        let introduction = """
+        RawScan LiDAR export (format 4)
+        ===============================
+        Start with the ZIP ending in -base.zip. That ZIP can be used on its own.
+        The mesh and the original pose lists cover the whole capture. For images available in the
+        base, read base.jsonl. In an originals-only part, use photos.jsonl and frames.jsonl and
+        process only entries whose image exists here. Merge all parts into the same folder to use
+        all originals. Identical metadata and sensor files can occur in more than one ZIP.
+        scan.json describes the capture and export as a whole. Its stats are original capture counts.
+
+        base.jsonl and base/
+          One row per included preview in timestamp order. image names a JPEG in base/ (longest
+          side at most 768 pixels). sourceImage names its original photo or keyframe, which may be
+          in another ZIP. Use sourceImage as the unique key. The two streams can share index values.
+          intrinsics already match imageWidth and imageHeight of the reduced JPEG. cameraTransform,
+          timestamp and index are unchanged. depth and confidence, when present, are original files
+          at their original paths. Scale the first two rows of intrinsics by depthWidth / imageWidth
+          and depthHeight / imageHeight respectively to project depth. The base may include only a
+          sample spread across the scan. Use the original lists for the full camera trajectory.
+          A light export uses only photos for previews and omits the original keyframe folder.
+
+        """
+        return introduction + "\n" + text(for: .lidarMesh)
+    }
+
     private static let common = """
     RawScan scan folder
     ===================
@@ -17,9 +44,9 @@ enum ScanReadme {
 
     Start with scan.json: mode, date, duration, device, notes from the user (often reference
     measurements taken with a tape measure; use them to check scale), the list of files and stats.
-    If this scan came as several ZIP files (name ends in -partNofM, each with a PARTS.txt), unzip
-    all parts into the same folder first; together they make the complete scan folder, and no file
-    is split across parts. If there is a LIGHT_EXPORT.txt, keyframes/ was left out on purpose; read it.
+    If this scan came as several ZIP files (each with a PARTS.txt), unzip all parts into the same
+    folder for the full export. A LiDAR base ZIP also works on its own. If there is a LIGHT_EXPORT.txt,
+    keyframes/ was left out on purpose; read it.
 
     "lighting" says what light the app added: "ambient" (none), "torch" (the rear flash LED, at
     least part of the time; it moves with the phone) or "screen" (a white screen lit the object

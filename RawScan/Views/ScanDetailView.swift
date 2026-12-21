@@ -13,8 +13,22 @@ struct ScanDetailView: View {
     @State private var confirmDelete = false
     @State private var deleted = false
     @State private var showPlayback = false
-    @State private var completeFiles: [ScanStore.ExportFile]?
-    @State private var lightFiles: [ScanStore.ExportFile]?
+
+    private struct ExportSummary {
+        let size: String
+        let counts: [Int: Int]
+
+        init(files: [ScanStore.ExportFile], lidar: Bool) {
+            size = Int64(files.reduce(0) { $0 + $1.size }).formatted(.byteCount(style: .file))
+            counts = Dictionary(uniqueKeysWithValues: [25, 50, 100, 250].map { mb in
+                let bytes = ScanStore.partBudget(megabytes: mb)
+                return (mb, ScanStore.exportParts(files, lidar: lidar, maxBytes: bytes).count)
+            })
+        }
+    }
+
+    @State private var complete: ExportSummary?
+    @State private var light: ExportSummary?
 
     init(record: ScanRecord) {
         self.record = record
@@ -26,6 +40,11 @@ struct ScanDetailView: View {
     private var hasRecording: Bool {
         record.metadata.mode != .roomPlan
             && FileManager.default.fileExists(atPath: record.folder.appendingPathComponent("frames.jsonl").path)
+    }
+
+    private var canExportBase: Bool {
+        record.metadata.mode == .lidarMesh && (hasRecording ||
+            FileManager.default.fileExists(atPath: record.folder.appendingPathComponent("photos.jsonl").path))
     }
 
     var body: some View {
@@ -92,21 +111,33 @@ struct ScanDetailView: View {
 
             Section {
                 Menu {
-                    if let lightFiles {
+                    if canExportBase {
                         Menu {
-                            exportButtons(files: completeFiles, light: false)
+                            ForEach([25, 50, 100, 250], id: \.self) { megabytes in
+                                Button("Base under \(megabytes) MB") {
+                                    exportZip(light: false, partMegabytes: megabytes, baseOnly: true)
+                                }
+                            }
+                        } label: {
+                            Text("Base only")
+                            Text("One ZIP · mesh, poses, depth and smaller images")
+                        }
+                    }
+                    if let light {
+                        Menu {
+                            exportButtons(summary: complete, light: false)
                         } label: {
                             Text("Complete scan")
-                            Text(sizeText(completeFiles))
+                            Text(complete?.size ?? "…")
                         }
                         Menu {
-                            exportButtons(files: lightFiles, light: true)
+                            exportButtons(summary: light, light: true)
                         } label: {
                             Text("Light: mesh and photos")
-                            Text("Without keyframes · \(sizeText(lightFiles))")
+                            Text("Without keyframes · \(light.size)")
                         }
                     } else {
-                        exportButtons(files: completeFiles, light: false)
+                        exportButtons(summary: complete, light: false)
                     }
                 } label: {
                     if isZipping {
@@ -118,6 +149,11 @@ struct ScanDetailView: View {
                 .disabled(isZipping)
 
                 Button("Delete scan", role: .destructive) { confirmDelete = true }
+                    .disabled(isZipping)
+            } footer: {
+                if canExportBase {
+                    Text("Share the base ZIP first. It works on its own. In a split export, part 1 is the base and the other parts add the original images.")
+                }
             }
 
             if let errorText {
@@ -132,7 +168,7 @@ struct ScanDetailView: View {
             PlaybackView(folder: record.folder)
         }
         .sheet(item: $shareItem) { item in
-            ShareSheet(items: item.urls)
+            ShareSheet(urls: item.urls)
         }
         .confirmationDialog("Delete this scan?", isPresented: $confirmDelete, titleVisibility: .visible) {
             Button("Delete", role: .destructive) {
@@ -152,12 +188,12 @@ struct ScanDetailView: View {
 
     /// "One ZIP file" and the part sizes, each with how many ZIP files it gives.
     @ViewBuilder
-    private func exportButtons(files: [ScanStore.ExportFile]?, light: Bool) -> some View {
+    private func exportButtons(summary: ExportSummary?, light: Bool) -> some View {
         Button {
             exportZip(light: light, partMegabytes: nil)
         } label: {
             Text("One ZIP file")
-            if let files { Text(sizeText(files)) }
+            if let summary { Text(summary.size) }
         }
         Section("In parts, for apps with an upload limit") {
             ForEach([25, 50, 100, 250], id: \.self) { megabytes in
@@ -165,8 +201,7 @@ struct ScanDetailView: View {
                     exportZip(light: light, partMegabytes: megabytes)
                 } label: {
                     Text("Parts under \(megabytes) MB")
-                    if let files {
-                        let count = ScanStore.planParts(files, maxBytes: ScanStore.partBudget(megabytes: megabytes)).count
+                    if let count = summary?.counts[megabytes] {
                         if count == 1 {
                             Text("1 ZIP file")
                         } else {
@@ -178,35 +213,34 @@ struct ScanDetailView: View {
         }
     }
 
-    private func sizeText(_ files: [ScanStore.ExportFile]?) -> String {
-        guard let files else { return "…" }
-        return Int64(files.reduce(0) { $0 + $1.size }).formatted(.byteCount(style: .file))
-    }
-
-    /// Lists the files once, off the main thread, for the sizes and part counts in the export menu.
+    /// Directory traversal, grouping and sorting can be expensive on longer recordings.
     private func loadExportSizes() async {
         let record = record
-        let result = await Task.detached(priority: .utility) { () -> ([ScanStore.ExportFile]?, [ScanStore.ExportFile]?) in
-            let complete = try? ScanStore.exportFiles(for: record, light: false)
-            let light = ScanStore.hasLightExport(record) ? try? ScanStore.exportFiles(for: record, light: true) : nil
-            return (complete, light)
+        let result = await Task.detached(priority: .utility) { () -> (ExportSummary?, ExportSummary?) in
+            guard let files = try? ScanStore.exportFiles(for: record, light: false) else { return (nil, nil) }
+            let full = ExportSummary(files: files, lidar: record.metadata.mode == .lidarMesh)
+            guard ScanStore.hasLightExport(record) else { return (full, nil) }
+            return (full, ExportSummary(files: files.filter { !$0.path.hasPrefix("keyframes/") }, lidar: true))
         }.value
-        completeFiles = result.0
-        lightFiles = result.1
+        complete = result.0
+        light = result.1
     }
 
     /// One ZIP, or with `partMegabytes` several ZIP parts of at most that size. `light` leaves out keyframes/.
-    private func exportZip(light: Bool, partMegabytes: Int?) {
+    private func exportZip(light: Bool, partMegabytes: Int?, baseOnly: Bool = false) {
         saveEdits()
         isZipping = true
         errorText = nil
         var current = record
-        current.metadata.name = name
+        current.metadata.name = name.isEmpty ? record.metadata.name : name
         current.metadata.notes = notes
+        let snapshot = current
+        let store = store
         DispatchQueue.global(qos: .userInitiated).async {
             let result = Result {
-                try store.makeZips(for: current, light: light,
-                                   maxBytes: partMegabytes.map { ScanStore.partBudget(megabytes: $0) })
+                try store.makeZips(for: snapshot, light: light,
+                                   maxBytes: partMegabytes.map { ScanStore.partBudget(megabytes: $0) },
+                                   baseOnly: baseOnly)
             }
             DispatchQueue.main.async {
                 isZipping = false
@@ -225,10 +259,14 @@ struct ShareItem: Identifiable {
 }
 
 struct ShareSheet: UIViewControllerRepresentable {
-    let items: [Any]
+    let urls: [URL]
 
     func makeUIViewController(context: Context) -> UIActivityViewController {
-        UIActivityViewController(activityItems: items, applicationActivities: nil)
+        let controller = UIActivityViewController(activityItems: urls, applicationActivities: nil)
+        controller.completionWithItemsHandler = { [urls] _, _, _, _ in
+            DispatchQueue.global(qos: .utility).async { ScanStore.removeExport(urls) }
+        }
+        return controller
     }
 
     func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
