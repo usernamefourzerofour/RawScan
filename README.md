@@ -25,9 +25,8 @@ With photos enabled, the legend shows where to move next. **Magenta** means no c
 For **amber**, move sideways while keeping the same area in view. **Lime** means two saved photos
 with matching depth taken from angles at least 8° apart. Rotating in place gives no extra angle.
 
-Keep the centre dot on the same spot. The guide estimates how much farther to move the phone
-sideways, in centimetres. At 2 m, start with about 29 cm. Follow the arrow as you move.
-When the angle is sufficient, hold still for the automatic photo or tap the camera in manual
+The legend under the viewfinder explains the colours in plain words. For amber, take a step to the
+side (at 2 m, about 30 cm) and photograph the same spot again. When the angle is sufficient, hold still for the automatic photo or tap the camera in manual
 mode. The mesh stays amber until the second photo is saved and its depth checks pass.
 If the guide says *Unverified*, try a steadier, more direct view and tap the camera again.
 

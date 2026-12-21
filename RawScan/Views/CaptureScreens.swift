@@ -253,7 +253,7 @@ struct LiDARSettingsSheet: View {
                 } footer: {
                     VStack(alignment: .leading, spacing: 6) {
                         Text(photoFooter)
-                        Text("Keep the centre dot on the same spot. Move the phone sideways by the distance shown. Lime needs two saved photos with matching depth at least 8° apart.")
+                        Text("Magenta: no photo yet. Amber: photographed once; take a step to the side and photograph it again. Lime: done, seen from two angles at least 8° apart.")
                     }
                 }
             }
@@ -267,38 +267,37 @@ struct LiDARSettingsSheet: View {
     }
 }
 
-/// Visible only while recording photos. The symbols remain distinct without colour.
+/// Visible only while recording photos: what the mesh colours mean and what to do about them.
+/// The symbols remain distinct without colour.
 private struct PhotoCoverageLegend: View {
     var body: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 14) { entries }
-                .fixedSize(horizontal: true, vertical: false)
-            VStack(alignment: .leading, spacing: 5) { entries }
+        VStack(alignment: .leading, spacing: 6) {
+            entry(symbol: "circle", color: Theme.uncovered,
+                  title: "No photo yet", detail: "Point the camera at it.")
+            entry(symbol: "circle.lefthalf.filled", color: Theme.uncertain,
+                  title: "One angle", detail: "Take a step to the side and photograph it again.")
+            entry(symbol: "checkmark.circle.fill", color: Theme.accent,
+                  title: "Done", detail: "Seen from two angles.")
         }
-        .font(.caption.weight(.semibold))
-        .foregroundStyle(Theme.text)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 12)
-        .padding(.vertical, 8)
+        .padding(.vertical, 9)
         .background(Theme.background.opacity(0.9), in: RoundedRectangle(cornerRadius: 12))
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(Text("Mesh photo coverage"))
+        .accessibilityLabel(Text("Mesh colours"))
     }
 
-    @ViewBuilder private var entries: some View {
-        entry("No photo", symbol: "circle", color: Theme.uncovered)
-            .accessibilityLabel(Text("Magenta. No photo yet."))
-        entry("Revisit", symbol: "circle.lefthalf.filled", color: Theme.uncertain)
-            .accessibilityLabel(Text("Amber. Move sideways and photograph the same spot again."))
-        entry("2+ angles", symbol: "checkmark.circle.fill", color: Theme.accent)
-            .accessibilityLabel(Text("Lime. Depth matches from at least two angles."))
-    }
-
-    private func entry(_ title: LocalizedStringKey, symbol: String, color: Color) -> some View {
-        HStack(spacing: 5) {
+    private func entry(symbol: String, color: Color, title: LocalizedStringKey,
+                       detail: LocalizedStringKey) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 7) {
             Image(systemName: symbol).foregroundStyle(color)
-            Text(title)
+            (Text(title).fontWeight(.semibold).foregroundStyle(color) + Text("  ") + Text(detail))
+                .font(.caption)
+                .foregroundStyle(Theme.text)
+                .fixedSize(horizontal: false, vertical: true)
         }
-        .accessibilityElement(children: .ignore)
+        .font(.caption)
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -317,18 +316,18 @@ private struct PhotoGuideView: View {
         }
     }
 
-    private var instruction: Text {
+    /// Short and without directions: the legend below explains the colours.
+    private var instruction: Text? {
+        if tooFast { return Text("Slow down") }
         switch guide {
         case .findingMesh: return Text("Finding mesh…")
         case .firstPhoto: return manual ? Text("Tap camera") : Text("Hold steady")
         case .unverified: return Text("Unverified · Tap camera")
         case .moveCloser: return Text("Move closer")
         case .faceSurface: return Text("Face the surface")
-        case .move(.either, let cm): return Text("Move sideways ≈ \(cm) cm")
-        case .move(.left, let cm): return Text("← Move left ≈ \(cm) cm")
-        case .move(.right, let cm): return Text("Move right ≈ \(cm) cm →")
+        case .move: return nil
         case .ready: return manual ? Text("Tap camera now") : Text("Hold for photo")
-        case .confirmed: return Text("✓ 2 angles")
+        case .confirmed: return nil
         }
     }
 
@@ -341,7 +340,7 @@ private struct PhotoGuideView: View {
         .frame(width: 148, height: 148)
         .shadow(color: .black.opacity(0.7), radius: 2, y: 1)
         .overlay(alignment: .bottom) {
-            (tooFast ? Text("Slow down") : instruction)
+            instruction?
                 .font(Theme.mono(13, weight: .semibold))
                 .foregroundStyle(color)
                 .padding(.horizontal, 12)

@@ -139,7 +139,7 @@ within 0.1° as duplicates. This can leave borderline cases amber during long pa
 
 The viewfinder casts a ray against the current mesh and uses the nearest triangle's evidence.
 For each verified view, it estimates the screen-horizontal translation needed for 8° while
-keeping that triangle in view. It shows the shortest estimate rounded up to centimetres.
+keeping that triangle in view. The estimate is not shown to the user; the legend explains the colours instead.
 The estimate can change with new geometry, range and aim. Reaching the angle alone cannot
 confirm a face. An automatic shot can then bypass the usual movement threshold once at
 that position, subject to the selected interval, tracking and motion limits. Manual mode
