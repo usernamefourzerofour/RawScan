@@ -69,7 +69,7 @@ final class LiDARMeshSession: NSObject, ObservableObject, ARSessionDelegate {
     // Full-resolution photos. Taken automatically at `photoRate` while the phone moves slowly and has
     // moved or turned since the last photo, or by hand with `takePhoto()`. Only one capture runs at a time.
     private var photosWriter: JSONLinesWriter?
-    /// Lime overlay on the parts of the live mesh that are already in a photo.
+    /// Draws the live mesh: a grey net, lime where it is already in a photo.
     private var coverage: PhotoCoverage!
     private var lastCoverageRefresh: TimeInterval = 0
     private var photoInFlight = false
@@ -90,7 +90,6 @@ final class LiDARMeshSession: NSObject, ObservableObject, ARSessionDelegate {
         super.init()
         arView.session.delegate = self
         coverage = PhotoCoverage(arView: arView)
-        arView.debugOptions.insert(.showSceneUnderstanding)
         arView.renderOptions.insert(.disableMotionBlur)
     }
 
@@ -208,6 +207,11 @@ final class LiDARMeshSession: NSObject, ObservableObject, ARSessionDelegate {
         let anchors = frame.anchors.reduce(0) { $0 + ($1 is ARMeshAnchor ? 1 : 0) }
         if anchors != meshAnchorCount { meshAnchorCount = anchors }
         sendWatchPreview(frame)
+        // The live mesh is drawn by `coverage` (grey, lime where photographed), also without photos.
+        if state == .recording, frame.timestamp - lastCoverageRefresh >= 0.5 {
+            lastCoverageRefresh = frame.timestamp
+            coverage.refresh()
+        }
         guard state == .recording, captureKeyframes, case .normal = frame.camera.trackingState else {
             previousTransform = nil
             smoothedSpeed = nil
@@ -220,22 +224,18 @@ final class LiDARMeshSession: NSObject, ObservableObject, ARSessionDelegate {
         }
         updateSpeed(transform: frame.camera.transform, timestamp: frame.timestamp)
         updatePhotoGuide()
-        if photoCount > 0, frame.timestamp - lastCoverageRefresh >= 0.5 {
-            lastCoverageRefresh = frame.timestamp
-            coverage.refresh()
-        }
         if shouldTakeAutomaticPhoto(transform: frame.camera.transform, timestamp: frame.timestamp) {
             capturePhoto(trigger: "auto")
         }
     }
 
     func session(_ session: ARSession, didAdd anchors: [ARAnchor]) {
-        guard state == .recording, captureKeyframes else { return }
+        guard state == .recording else { return }
         coverage.update(anchors.compactMap { $0 as? ARMeshAnchor })
     }
 
     func session(_ session: ARSession, didUpdate anchors: [ARAnchor]) {
-        guard state == .recording, captureKeyframes else { return }
+        guard state == .recording else { return }
         coverage.update(anchors.compactMap { $0 as? ARMeshAnchor })
     }
 

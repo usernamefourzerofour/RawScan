@@ -3,9 +3,9 @@ import ARKit
 import RealityKit
 import simd
 
-/// Paints the parts of the live LiDAR mesh that are seen by at least one full-resolution photo in translucent
-/// lime, so the user can see where photos are still missing. Display only: nothing is saved and the mesh itself
-/// is not changed.
+/// Draws the live LiDAR mesh as a grey net, and the parts seen by at least one full-resolution photo as a lime
+/// net with a light lime fill, so the user can see where photos are still missing. Replaces RealityKit's
+/// distance-coloured debug mesh. Display only: nothing is saved and the mesh itself is not changed.
 ///
 /// A triangle counts as photographed when its center projects inside a photo, faces that camera, is at most
 /// `maxDistance` away and is not hidden behind something nearer in the photo's depth map.
@@ -44,10 +44,18 @@ final class PhotoCoverage {
     private var mainGeneration = 0
     private let root = AnchorEntity(world: matrix_identity_float4x4)
     private var entities: [UUID: ModelEntity] = [:]
-    private let material: UnlitMaterial = {
-        var material = UnlitMaterial(color: UIColor(red: 0xC6 / 255, green: 0xF4 / 255, blue: 0x32 / 255, alpha: 1))
-        material.blending = .transparent(opacity: 0.4)
-        return material
+    /// Per-face material indices in the descriptors: 0 grey net, 1 lime net, 2 lime fill.
+    private let materials: [UnlitMaterial] = {
+        let lime = UIColor(red: 0xC6 / 255, green: 0xF4 / 255, blue: 0x32 / 255, alpha: 1)
+        func make(_ color: UIColor, opacity: Float, lines: Bool) -> UnlitMaterial {
+            var material = UnlitMaterial(color: color)
+            material.blending = .transparent(opacity: .init(floatLiteral: opacity))
+            material.triangleFillMode = lines ? .lines : .fill
+            return material
+        }
+        return [make(.white, opacity: 0.35, lines: true),
+                make(lime, opacity: 0.95, lines: true),
+                make(lime, opacity: 0.22, lines: false)]
     }()
 
     init(arView: ARView) {
@@ -133,10 +141,10 @@ final class PhotoCoverage {
 
     private func computeChanges() -> [(UUID, MeshDescriptor?)] {
         var changes: [(UUID, MeshDescriptor?)] = []
-        guard !photos.isEmpty else { return changes }
         for id in Array(anchors.keys) {
             guard var state = anchors[id] else { continue }
             if !state.changed && state.testedPhotos == photos.count { continue }
+            let needsRedraw = state.changed
 
             let geometry = state.anchor.geometry
             let positions = Self.worldVectors(geometry.vertices, transform: state.anchor.transform, w: 1)
@@ -167,10 +175,10 @@ final class PhotoCoverage {
             state.testedPhotos = photos.count
 
             let coveredCount = state.covered.reduce(0) { $0 + ($1 ? 1 : 0) }
-            if coveredCount != state.shownCount {
+            if needsRedraw || coveredCount != state.shownCount {
                 state.shownCount = coveredCount
-                changes.append((id, coveredCount == 0 ? nil : descriptor(state.covered, indices: indices,
-                                                                         positions: positions, normals: normals)))
+                changes.append((id, faceCount == 0 ? nil : descriptor(state.covered, indices: indices,
+                                                                      positions: positions, normals: normals)))
             }
             anchors[id] = state
         }
@@ -201,16 +209,26 @@ final class PhotoCoverage {
                             normals: [SIMD3<Float>]) -> MeshDescriptor {
         var points: [SIMD3<Float>] = []
         var triangles: [UInt32] = []
-        for face in covered.indices where covered[face] {
+        var faceMaterials: [UInt32] = []
+        func addFace(_ face: Int, material: UInt32) {
             for corner in 0..<3 {
                 let i = indices[face * 3 + corner]
+                guard i < positions.count else { continue }
                 triangles.append(UInt32(points.count))
                 points.append(positions[i] + simd_normalize(normals[i]) * lift)
             }
+            faceMaterials.append(material)
         }
-        var descriptor = MeshDescriptor(name: "coverage")
+        for face in covered.indices {
+            let a = indices[face * 3], b = indices[face * 3 + 1], c = indices[face * 3 + 2]
+            guard a < positions.count, b < positions.count, c < positions.count else { continue }
+            addFace(face, material: covered[face] ? 1 : 0)
+            if covered[face] { addFace(face, material: 2) }
+        }
+        var descriptor = MeshDescriptor(name: "mesh")
         descriptor.positions = MeshBuffers.Positions(points)
         descriptor.primitives = .triangles(triangles)
+        descriptor.materials = .perFace(faceMaterials)
         return descriptor
     }
 
@@ -254,7 +272,7 @@ final class PhotoCoverage {
             if let entity = entities[id] {
                 entity.model?.mesh = mesh
             } else {
-                let entity = ModelEntity(mesh: mesh, materials: [material])
+                let entity = ModelEntity(mesh: mesh, materials: materials)
                 root.addChild(entity)
                 entities[id] = entity
             }
