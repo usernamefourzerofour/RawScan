@@ -46,6 +46,8 @@ targets:
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
 
   # Apple Watch live viewer: shows the phone's camera or depth preview and starts/stops recording.
+  # JPEGs under RawScanWatch/Resources are bundle resources (the screenshot-mode sample). XcodeGen
+  # treats non-source files in `sources` as resources, so they are copied into this target only.
   RawScanWatch:
     type: application
     platform: watchOS

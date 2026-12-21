@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 import WatchConnectivity
 
@@ -30,13 +31,32 @@ final class PhoneLink: NSObject, ObservableObject, WCSessionDelegate {
     }
 
     private var pingTimer: Timer?
+    /// Screenshot mode: App Store screenshots only. Nil unless `-screenshotMode YES` was passed at launch.
+    private var screenshotCancellable: AnyCancellable?
 
     override init() {
         super.init()
+        // Screenshot mode: App Store screenshots only. Skip WatchConnectivity and show a bundled sample.
+        if ScreenshotMode.isEnabled {
+            applyScreenshotSample()
+            return
+        }
         guard WCSession.isSupported() else { return }
         WCSession.default.delegate = self
         WCSession.default.activate()
         pingTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.ping() }
+    }
+
+    /// Screenshot mode: App Store screenshots only. Shows the live viewer as if a capture were open.
+    private func applyScreenshotSample() {
+        connected = true
+        state = ScreenshotMode.sampleState
+        previewKind = ScreenshotMode.initialKind
+        preview = ScreenshotMode.image(for: previewKind)
+        // The Camera/Depth picker swaps the bundled sample.
+        screenshotCancellable = $previewKind.dropFirst().sink { [weak self] kind in
+            self?.preview = ScreenshotMode.image(for: kind)
+        }
     }
 
     /// Says hello to the phone (waking the phone app if needed) and takes its reply as its state.

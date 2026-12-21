@@ -1,15 +1,18 @@
-# TODO
+# Roadmap
 
-## v1 (in progress)
+## v1
 
-- [x] LiDAR mesh capture with keyframes → `mesh.obj`, `frames.jsonl`, `keyframes/`
-- [x] RoomPlan capture → `room.usdz`, `room.json`, `roomData.json`
-- [x] TrueDepth capture → `calibration.json`, `frames.jsonl`, `frames/`
-- [x] Scan list, notes for the agent, ZIP export, Files app access
-- [x] First build on NoMac (built and archived with no compile errors)
-- [x] Playback of LiDAR keyframes and TrueDepth frames (colour + colour-mapped depth)
-- [x] Apple Watch live viewer (preview, record/stop, torch) – works on a real watch (build 5)
-- [ ] Test all three modes on a real iPhone (TestFlight)
+- LiDAR mesh capture with keyframes: `mesh.obj`, `frames.jsonl`, `keyframes/`
+- RoomPlan capture: `room.usdz`, `room.json`, `roomData.json`
+- TrueDepth capture until you stop it (no time limit): `calibration.json`, `frames.jsonl`, `frames/`
+- Scan list with thumbnails and short names, notes, ZIP export, and the Files app
+- Playback of LiDAR keyframes and TrueDepth frames (colour and colour-mapped depth)
+- Rear torch for LiDAR and Room scans, and the screen as a lamp for TrueDepth
+- Apple Watch live viewer: camera or depth preview, record and stop, and the torch on LiDAR
+
+## Left to test
+
+- All three modes on a real iPhone: capture, playback and ZIP export
 
 ## Later
 
