@@ -22,7 +22,16 @@ for TrueDepth.
 With photos enabled, the legend shows where to move next. **Magenta** means no candidate photo.
 For **amber**, move sideways while keeping the same area in view. **Lime** means two saved photos
 with matching depth taken from angles at least 8° apart. Rotating in place gives no extra angle.
-These colours guide capture. Always check sharpness and visibility against the exported files.
+
+Keep the centre dot on the same spot. The guide estimates how much farther to move the phone
+sideways, in centimetres. At 2 m, start with about 29 cm. Follow the arrow as you move.
+When the angle is sufficient, hold still for the automatic photo or tap the camera in manual
+mode. The mesh stays amber until the second photo is saved and its depth checks pass.
+If the guide says *Unverified*, try a steadier, more direct view and tap the camera again.
+
+The first mesh appears as soon as ARKit supplies triangles, before photo checks. Preview tracking
+can carry over, but mesh and photo capture start at Record. Always check sharpness and visibility
+against the exported files.
 
 ## Viewing
 

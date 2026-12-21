@@ -47,6 +47,14 @@ enum PhotoRate: String, CaseIterable, Identifiable {
         case .many: return (0.4, 0.04, 3 * .pi / 180)
         }
     }
+
+    /// The last few centimetres to a second angle may be shorter than the usual movement gate.
+    /// The time and stability limits still apply, and a stationary failed attempt cannot loop.
+    func shouldCapture(elapsed: TimeInterval, distance: Float, turn: Float, steady: Bool,
+                       secondAngleReady: Bool) -> Bool {
+        guard let rate = automatic, steady, elapsed >= rate.interval else { return false }
+        return secondAngleReady || distance >= rate.move || turn >= rate.turn
+    }
 }
 
 /// The resolution of LiDAR mode's photos. Both are taken by the camera at that size; nothing is scaled.
@@ -88,9 +96,10 @@ final class LiDARMeshSession: NSObject, ObservableObject, ARSessionDelegate {
     @Published private(set) var saveWarning = ""
     /// Photos committed to disk, including the corresponding pose row.
     @Published private(set) var photoCount = 0
-    /// Viewfinder guide for automatic photos: whether the phone moves slowly enough for a sharp photo.
+    /// Motion and saved coverage are independent. Both are shown for manual and automatic photos.
     enum PhotoGuide { case hidden, steady, tooFast }
     @Published private(set) var photoGuide: PhotoGuide = .hidden
+    @Published private(set) var coverageGuide: CoverageGuide = .findingMesh
 
     let arView = ARView(frame: .zero, cameraMode: .ar, automaticallyConfigureSession: false)
     var captureKeyframes = true
@@ -109,6 +118,8 @@ final class LiDARMeshSession: NSObject, ObservableObject, ARSessionDelegate {
     private var requestedPhotos = 0
     private var warningID = 0
     private var startedAt = Date()
+    private var recordingSpace = RecordingSpace()
+    private var previewCutoff: TimeInterval = 0
 
     // Full-resolution photos. Taken automatically at `photoRate` while the phone moves slowly and has
     // moved or turned since the last photo, or by hand with `takePhoto()`. Only one capture runs at a time.
@@ -116,6 +127,7 @@ final class LiDARMeshSession: NSObject, ObservableObject, ARSessionDelegate {
     /// Receives only photos that can also be found by a reader of the exported scan.
     private var coverage: PhotoCoverage!
     private var lastCoverageRefresh: TimeInterval = 0
+    private var secondAngle = SecondAngleGate()
     private var photoInFlight = false
     private var lastPhotoTimestamp: TimeInterval = 0
     private var lastPhotoTransform: simd_float4x4?
@@ -134,6 +146,13 @@ final class LiDARMeshSession: NSObject, ObservableObject, ARSessionDelegate {
         super.init()
         arView.session.delegate = self
         coverage = PhotoCoverage(arView: arView)
+        coverage.onGuide = { [weak self] guide, count, position in
+            guard let self, self.state == .recording, self.meshAnchorCount > 0,
+                  count == self.photoCount else { return }
+            // Keep the distance moving during a slow JPEG write, but do not arm another shot.
+            let next = self.photoInFlight ? guide : self.secondAngle.update(guide, at: position)
+            if self.coverageGuide != next { self.coverageGuide = next }
+        }
         arView.renderOptions.insert(.disableMotionBlur)
     }
 
@@ -143,8 +162,8 @@ final class LiDARMeshSession: NSObject, ObservableObject, ARSessionDelegate {
         arView.session.run(makeConfiguration(meshing: false), options: [.resetTracking, .removeExistingAnchors])
     }
 
-    /// Restarts the session with scene reconstruction: tracking and the mesh start from zero here, so the
-    /// world origin is where the phone is when recording starts.
+    /// Keep a tracked preview warm. Only the reconstruction starts here. The live overlay stays
+    /// in ARKit world space, while all exported poses and mesh anchors share the new origin.
     func record() {
         guard state == .ready else { return }
         startedAt = Date()
@@ -154,6 +173,8 @@ final class LiDARMeshSession: NSObject, ObservableObject, ARSessionDelegate {
         previousTransform = nil
         smoothedSpeed = nil
         coverage.reset()
+        coverageGuide = .findingMesh
+        secondAngle = SecondAngleGate()
         lastCoverageRefresh = 0
         saveWarning = ""
         keyframeInFlight = false
@@ -163,6 +184,7 @@ final class LiDARMeshSession: NSObject, ObservableObject, ARSessionDelegate {
         ioQueue.async { self.committedKeyframeTimes.removeAll() }
         photoCount = 0
         keyframeCount = 0
+        meshAnchorCount = 0
         if captureKeyframes {
             do {
                 for directory in ["keyframes", "photos"] {
@@ -177,7 +199,17 @@ final class LiDARMeshSession: NSObject, ObservableObject, ARSessionDelegate {
                 return
             }
         }
-        arView.session.run(makeConfiguration(meshing: true), options: [.resetTracking, .removeExistingAnchors])
+        let session = arView.session
+        let configuration = makeConfiguration(meshing: true)
+        let preview = session.currentFrame
+        previewCutoff = preview?.timestamp ?? 0
+        if let camera = preview?.camera, case .normal = camera.trackingState {
+            recordingSpace = RecordingSpace(camera: camera.transform)
+            session.run(configuration, options: [.resetSceneReconstruction, .removeExistingAnchors])
+        } else {
+            recordingSpace = RecordingSpace()
+            session.run(configuration, options: [.resetTracking, .removeExistingAnchors, .resetSceneReconstruction])
+        }
         state = .recording
     }
 
@@ -188,12 +220,12 @@ final class LiDARMeshSession: NSObject, ObservableObject, ARSessionDelegate {
         if ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth) {
             configuration.frameSemantics.insert(.sceneDepth)
         }
-        guard meshing else { return configuration }
-        // The video format Apple recommends for full-resolution photos during the session.
+        // Use the same camera format in preview and recording whenever settings are unchanged.
         if captureKeyframes, photoResolution == .full,
            let format = ARWorldTrackingConfiguration.recommendedVideoFormatForHighResolutionFrameCapturing {
             configuration.videoFormat = format
         }
+        guard meshing else { return configuration }
         if ARWorldTrackingConfiguration.supportsSceneReconstruction(.meshWithClassification) {
             configuration.sceneReconstruction = .meshWithClassification
         } else {
@@ -229,6 +261,7 @@ final class LiDARMeshSession: NSObject, ObservableObject, ARSessionDelegate {
         let photoRequests = requestedPhotos
         let folder = self.folder
         let startedAt = self.startedAt
+        let space = recordingSpace
         // Discard late ARKit responses and let queued disk operations finish before closing the lists.
         framesWriter = nil
         photosWriter = nil
@@ -241,7 +274,8 @@ final class LiDARMeshSession: NSObject, ObservableObject, ARSessionDelegate {
                 try pictures?.closeOnQueue()
                 let keyframes = frames?.count ?? 0
                 let photos = pictures?.count ?? 0
-                let stats = try MeshExporter.writeOBJ(anchors: anchors, to: folder.appendingPathComponent("mesh.obj"))
+                let stats = try MeshExporter.writeOBJ(anchors: anchors, to: folder.appendingPathComponent("mesh.obj"),
+                                                      space: space)
                 var files = [ScanFile(path: "mesh.obj", description: "Raw ARKit mesh in world coordinates (meters), grouped by classification.")]
                 if keyframes > 0 {
                     files.append(ScanFile(path: "frames.jsonl", description: "One line per keyframe: pose, intrinsics and file names."))
@@ -281,13 +315,25 @@ final class LiDARMeshSession: NSObject, ObservableObject, ARSessionDelegate {
     // MARK: - ARSessionDelegate (main queue)
 
     func session(_ session: ARSession, didUpdate frame: ARFrame) {
+        guard state != .recording || frame.timestamp > previewCutoff else { return }
         let anchors = frame.anchors.reduce(0) { $0 + ($1 is ARMeshAnchor ? 1 : 0) }
-        if anchors != meshAnchorCount { meshAnchorCount = anchors }
+        if anchors != meshAnchorCount {
+            meshAnchorCount = anchors
+            if anchors == 0 {
+                coverageGuide = .findingMesh
+                secondAngle = SecondAngleGate()
+            }
+        }
         sendWatchPreview(frame)
         // Show the mesh even when photo capture is off.
-        if state == .recording, frame.timestamp - lastCoverageRefresh >= 0.5 {
+        if state == .recording, anchors > 0, frame.timestamp - lastCoverageRefresh >= 0.25 {
             lastCoverageRefresh = frame.timestamp
-            coverage.refresh()
+            let aim = captureKeyframes ? viewfinderRay() : nil
+            if aim == nil, coverageGuide != .findingMesh {
+                coverageGuide = .findingMesh
+                secondAngle = SecondAngleGate()
+            }
+            coverage.refresh(aim: aim)
         }
         guard state == .recording, captureKeyframes, case .normal = frame.camera.trackingState else {
             previousTransform = nil
@@ -347,6 +393,19 @@ final class LiDARMeshSession: NSObject, ObservableObject, ARSessionDelegate {
         state = .failed(error.localizedDescription)
     }
 
+    /// Read the actual centre and horizontal direction of the full-screen AR view. Both
+    /// points move with the display projection, independent of the sensor's landscape axes.
+    private func viewfinderRay() -> CoverageRay? {
+        let bounds = arView.bounds
+        let center = CGPoint(x: bounds.midX, y: bounds.midY)
+        let offset = CGPoint(x: bounds.midX + bounds.width * 0.25, y: bounds.midY)
+        guard !bounds.isEmpty, let ray = arView.ray(through: center),
+              let right = arView.ray(through: offset) else { return nil }
+        let forward = simd_normalize(ray.direction)
+        let sideways = right.direction - forward * simd_dot(forward, right.direction)
+        return CoverageRay(origin: ray.origin, direction: forward, screenRight: simd_normalize(sideways))
+    }
+
     // MARK: - Full-resolution photos
 
     /// Takes a full-resolution photo now (the shutter button). Ignored while another photo is being taken.
@@ -378,7 +437,7 @@ final class LiDARMeshSession: NSObject, ObservableObject, ARSessionDelegate {
 
     /// Too fast above the photo limits; steady again only clearly below them, so the guide does not flicker.
     private func updatePhotoGuide() {
-        guard photoRate.automatic != nil, photosWriter != nil, let smoothedSpeed else {
+        guard photosWriter != nil, let smoothedSpeed else {
             setPhotoGuide(.hidden)
             return
         }
@@ -395,10 +454,12 @@ final class LiDARMeshSession: NSObject, ObservableObject, ARSessionDelegate {
     }
 
     private func shouldTakeAutomaticPhoto(transform: simd_float4x4, timestamp: TimeInterval) -> Bool {
-        guard !photoInFlight, photosWriter != nil, let rate = photoRate.automatic,
-              steady, timestamp - lastPhotoTimestamp >= rate.interval else { return false }
-        guard let last = lastPhotoTransform else { return true }
-        return Self.distance(last, transform) >= rate.move || Self.angle(last, transform) >= rate.turn
+        guard !photoInFlight, photosWriter != nil, photoRate.automatic != nil else { return false }
+        let distance = lastPhotoTransform.map { Self.distance($0, transform) } ?? .infinity
+        let turn = lastPhotoTransform.map { Self.angle($0, transform) } ?? 0
+        return photoRate.shouldCapture(elapsed: timestamp - lastPhotoTimestamp, distance: distance,
+                                       turn: turn, steady: steady,
+                                       secondAngleReady: secondAngle.ready(at: simd_make_float3(transform.columns.3)))
     }
 
     private var steady: Bool {
@@ -407,17 +468,15 @@ final class LiDARMeshSession: NSObject, ObservableObject, ARSessionDelegate {
     }
 
     private func capturePhoto(trigger: String) {
-        guard state == .recording, let writer = photosWriter, !photoInFlight else { return }
+        guard state == .recording, let writer = photosWriter, !photoInFlight,
+              let current = arView.session.currentFrame, current.timestamp > previewCutoff else { return }
+        secondAngle.requested(at: simd_make_float3(current.camera.transform.columns.3))
         photoInFlight = true
         requestedPhotos += 1
         // Throttle even failed requests, e.g. if high-resolution capture is temporarily unavailable.
         let steadyAtRequest: Bool
-        if let frame = arView.session.currentFrame {
-            lastPhotoTimestamp = frame.timestamp
-            if case .normal = frame.camera.trackingState { steadyAtRequest = steady } else { steadyAtRequest = false }
-        } else {
-            steadyAtRequest = false
-        }
+        lastPhotoTimestamp = current.timestamp
+        if case .normal = current.camera.trackingState { steadyAtRequest = steady } else { steadyAtRequest = false }
         switch photoResolution {
         case .full:
             arView.session.captureHighResolutionFrame { [weak self] frame, _ in
@@ -428,7 +487,7 @@ final class LiDARMeshSession: NSObject, ObservableObject, ARSessionDelegate {
                 }
             }
         case .stream:
-            receivePhoto(arView.session.currentFrame.map(Sample.init), writer: writer, trigger: trigger,
+            receivePhoto(Sample(current), writer: writer, trigger: trigger,
                          steadyAtRequest: steadyAtRequest)
         }
     }
@@ -446,7 +505,7 @@ final class LiDARMeshSession: NSObject, ObservableObject, ARSessionDelegate {
     private func receivePhoto(_ sample: Sample?, writer: JSONLinesWriter, trigger: String, steadyAtRequest: Bool) {
         // Writer identity also protects a subsequent recording from a stale high-resolution callback.
         guard state == .recording, photosWriter === writer else { return }
-        guard let sample else {
+        guard let sample, sample.timestamp > previewCutoff else {
             photoInFlight = false
             warn(String(localized: "Photo not captured. Try again."))
             return
@@ -527,6 +586,7 @@ final class LiDARMeshSession: NSObject, ObservableObject, ARSessionDelegate {
     private func queueSample(_ sample: Sample, writer: JSONLinesWriter, trigger: String?, reliableTracking: Bool) {
         let photo = trigger != nil
         let folder = self.folder
+        let exportPose = recordingSpace.transform(sample.transform)
         ioQueue.async {
             let index = writer.count + 1
             let name = String(format: "%06d", index)
@@ -541,7 +601,7 @@ final class LiDARMeshSession: NSObject, ObservableObject, ARSessionDelegate {
                 confidence: sample.confidence == nil ? nil : "\(prefix)/confidence_\(name).bin",
                 depthWidth: sample.depth == nil ? nil : sample.depthWidth,
                 depthHeight: sample.depth == nil ? nil : sample.depthHeight,
-                intrinsics: CaptureIO.rowMajor(sample.intrinsics), cameraTransform: CaptureIO.rowMajor(sample.transform),
+                intrinsics: CaptureIO.rowMajor(sample.intrinsics), cameraTransform: CaptureIO.rowMajor(exportPose),
                 nearestKeyframe: preceding.map { $0 + 1 }, trackingState: photo ? nil : "normal",
                 reliableTracking: photo ? reliableTracking : nil
             )
@@ -577,6 +637,11 @@ final class LiDARMeshSession: NSObject, ObservableObject, ARSessionDelegate {
                     self.photoInFlight = false
                     self.photoCount = index
                     self.lastPhotoTransform = sample.transform
+                    if sample.depth == nil || sample.confidence == nil {
+                        self.warn(String(localized: "Photo saved without usable depth. Try another view."))
+                    } else if !reliableTracking {
+                        self.warn(String(localized: "Photo saved. Hold still and retake for coverage."))
+                    }
                     self.coverage.addPhoto(cameraTransform: sample.transform, intrinsics: sample.intrinsics,
                                            imageWidth: sample.cameraWidth, imageHeight: sample.cameraHeight,
                                            depth: sample.depth, confidence: sample.confidence,

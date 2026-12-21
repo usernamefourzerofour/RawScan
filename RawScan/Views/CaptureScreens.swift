@@ -30,12 +30,14 @@ struct LiDARCaptureScreen: View {
     var body: some View {
         ZStack {
             ARViewContainer(arView: session.arView)
+                .overlay {
+                    if session.state == .recording && session.photoGuide != .hidden {
+                        PhotoGuideView(guide: session.coverageGuide, manual: photoRate == .manual,
+                                       tooFast: session.photoGuide == .tooFast)
+                            .allowsHitTesting(false)
+                    }
+                }
                 .ignoresSafeArea()
-
-            if session.state == .recording && session.photoGuide != .hidden {
-                PhotoGuideView(tooFast: session.photoGuide == .tooFast)
-                    .allowsHitTesting(false)
-            }
 
             VStack {
                 CaptureTopBar(title: ScanMode.lidarMesh.title,
@@ -72,11 +74,6 @@ struct LiDARCaptureScreen: View {
                         }
                         if saveKeyframes {
                             PhotoCoverageLegend()
-                            if photoRate == .manual {
-                                Text("Tap the camera at each new angle.")
-                                    .font(.footnote)
-                                    .multilineTextAlignment(.center)
-                            }
                         }
                         ZStack {
                             RecordButton(isRecording: true) { stopRecording() }
@@ -106,6 +103,8 @@ struct LiDARCaptureScreen: View {
             }
         }
         .onAppear {
+            session.captureKeyframes = saveKeyframes
+            session.photoResolution = photoResolution
             session.startPreview()
             WatchLink.shared.onCommand = { command in
                 switch command {
@@ -254,7 +253,7 @@ struct LiDARSettingsSheet: View {
                 } footer: {
                     VStack(alignment: .leading, spacing: 6) {
                         Text(photoFooter)
-                        Text("Magenta means no photo yet. For amber areas, move sideways and aim at the same spot. Lime means the depth matches from at least two angles.")
+                        Text("Keep the centre dot on the same spot. Move the phone sideways by the distance shown. Lime needs two saved photos with matching depth at least 8° apart.")
                     }
                 }
             }
@@ -303,26 +302,54 @@ private struct PhotoCoverageLegend: View {
     }
 }
 
-/// Motion guidance is separate from mesh coverage. A steady phone alone cannot confirm a photo.
-struct PhotoGuideView: View {
+/// Centre the dot on the AR view itself. The labels must never shift the point being tested.
+private struct PhotoGuideView: View {
+    let guide: CoverageGuide
+    let manual: Bool
     let tooFast: Bool
 
+    private var color: Color {
+        if tooFast { return Theme.recording }
+        switch guide {
+        case .confirmed: return Theme.accent
+        case .move, .unverified: return Theme.uncertain
+        default: return Theme.text
+        }
+    }
+
+    private var instruction: Text {
+        switch guide {
+        case .findingMesh: return Text("Finding mesh…")
+        case .firstPhoto: return manual ? Text("Tap camera") : Text("Hold steady")
+        case .unverified: return Text("Unverified · Tap camera")
+        case .moveCloser: return Text("Move closer")
+        case .faceSurface: return Text("Face the surface")
+        case .move(.either, let cm): return Text("Move sideways ≈ \(cm) cm")
+        case .move(.left, let cm): return Text("← Move left ≈ \(cm) cm")
+        case .move(.right, let cm): return Text("Move right ≈ \(cm) cm →")
+        case .ready: return manual ? Text("Tap camera now") : Text("Hold for photo")
+        case .confirmed: return Text("✓ 2 angles")
+        }
+    }
+
     var body: some View {
-        let color = tooFast ? Theme.recording : Theme.text
-        VStack(spacing: 10) {
+        ZStack {
             ViewfinderBrackets()
                 .stroke(color, style: StrokeStyle(lineWidth: 3, lineCap: .round))
-                .frame(width: 150, height: 150)
-                .shadow(color: .black.opacity(0.55), radius: 2, y: 1)
-            (tooFast ? Text("Slow down") : Text("Steady"))
-                .font(Theme.mono(13, weight: .semibold))
-                .foregroundStyle(tooFast ? Theme.text : Theme.background)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(color.opacity(tooFast ? 0.85 : 0.9), in: Capsule())
+            Circle().fill(color).frame(width: 6, height: 6)
         }
-        .opacity(tooFast ? 1 : 0.7)
-        .animation(.easeInOut(duration: 0.2), value: tooFast)
+        .frame(width: 148, height: 148)
+        .shadow(color: .black.opacity(0.7), radius: 2, y: 1)
+        .overlay(alignment: .bottom) {
+            (tooFast ? Text("Slow down") : instruction)
+                .font(Theme.mono(13, weight: .semibold))
+                .foregroundStyle(color)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+                .background(Theme.background.opacity(0.9), in: Capsule())
+                .fixedSize()
+                .offset(y: 42)
+        }
         .accessibilityElement(children: .combine)
     }
 }

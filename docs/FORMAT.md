@@ -118,6 +118,11 @@ None of these change the depth data: LiDAR and TrueDepth measure with their own 
 
 ### Live photo guidance
 
+With normal preview tracking, Record starts a fresh reconstruction without resetting tracking.
+The exported camera poses and mesh anchors share a rigid transform to the recording origin,
+with gravity up and heading taken from the camera at Record. For nearly vertical views,
+the portrait screen's right axis sets the heading. No preview mesh or images are exported.
+
 Only committed photos contribute. A candidate needs a front-facing triangle centre within the image,
 0.05–5 m away, with incidence cosine above 0.15 and no nearer reliable depth blocking the centre.
 Amber includes unverified views. Lime requires two supported rays from the triangle to distinct
@@ -131,6 +136,14 @@ larger of 3 cm and 3% of measured depth. No point may be outside the frame or bl
 a nearer trusted reading. The temporary depth cache uses millimetres. Original files stay Float32.
 The overlay retains up to 16 supporting directions per unconfirmed face, treating views
 within 0.1° as duplicates. This can leave borderline cases amber during long pans.
+
+The viewfinder casts a ray against the current mesh and uses the nearest triangle's evidence.
+For each verified view, it estimates the screen-horizontal translation needed for 8° while
+keeping that triangle in view. It shows the shortest estimate rounded up to centimetres.
+The estimate can change with new geometry, range and aim. Reaching the angle alone cannot
+confirm a face. An automatic shot can then bypass the usual movement threshold once at
+that position, subject to the selected interval, tracking and motion limits. Manual mode
+never takes that shot automatically. Guidance is transient and does not change the ZIP.
 
 ### Guide included with the ZIP
 

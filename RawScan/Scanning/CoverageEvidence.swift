@@ -42,6 +42,28 @@ struct CoveragePhoto {
         samples = packed
     }
 
+    /// Conservative frustum rejection for the anchor bounds. Each test is linear before
+    /// perspective division, so all eight corners must fail the SAME plane to reject a box.
+    func maySee(lower: SIMD3<Float>, upper: SIMD3<Float>) -> Bool {
+        var outside: UInt8 = 0b11111
+        for corner in 0..<8 {
+            let point = SIMD4<Float>(corner & 1 == 0 ? lower.x : upper.x,
+                                     corner & 2 == 0 ? lower.y : upper.y,
+                                     corner & 4 == 0 ? lower.z : upper.z, 1)
+            let p = worldToCamera * point
+            let z = -p.z
+            let uv = focal * SIMD2(p.x, -p.y) + principal * z
+            let margin: Float = 0.0001
+            if z >= 0.05 - margin { outside &= ~1 }
+            if uv.x >= -margin { outside &= ~2 }
+            if uv.y >= -margin { outside &= ~4 }
+            if uv.x <= z + margin { outside &= ~8 }
+            if uv.y <= z + margin { outside &= ~16 }
+            if outside == 0 { return true }
+        }
+        return false
+    }
+
     private enum Sample { case outside, blocked, uncertain, verified }
 
     private func test(_ point: SIMD3<Float>) -> Sample {
@@ -121,5 +143,88 @@ struct CoverageEvidence {
             if directions.count < 16 { directions.append(direction) }
             else { directions[15] = direction }
         }
+    }
+}
+
+/// Advice at the viewfinder centre. Only the accumulated evidence can produce .confirmed.
+enum CoverageGuide: Equatable {
+    enum Side: Equatable { case either, left, right }
+    case findingMesh, firstPhoto, unverified, moveCloser, faceSurface
+    case move(Side, centimetres: Int)
+    case ready, confirmed
+}
+
+extension CoverageEvidence {
+    /// Estimate the remaining screen-horizontal translation while aiming at this triangle.
+    /// Each saved ray offers two possible moves. Pick the shortest, keeping an existing
+    /// sideways move going when possible. A rotation about the camera adds no parallax.
+    func guide(center: SIMD3<Float>, normal: SIMD3<Float>, camera: SIMD3<Float>,
+               screenRight: SIMD3<Float>) -> CoverageGuide {
+        if level == .confirmed { return .confirmed }
+        let offset = camera - center
+        let distance = simd_length(offset)
+        guard distance > 0.05 else { return .findingMesh }
+        guard distance < 5 else { return .moveCloser }
+        let current = offset / distance
+        guard simd_dot(normal, current) >= 0.35 else { return .faceSurface }
+        guard !directions.isEmpty else { return level == .uncovered ? .firstPhoto : .unverified }
+
+        let lateral = screenRight - current * simd_dot(screenRight, current)
+        guard simd_length_squared(lateral) > 0.001 else { return .findingMesh }
+        let right = simd_normalize(lateral)
+        var best = Float.infinity
+        var side = CoverageGuide.Side.either
+        for saved in directions {
+            let a = min(1, simd_dot(saved, current))
+            if a <= Self.maxDot { return .ready }
+            let b = simd_dot(saved, right)
+            // After a sideways shift d*tan(theta), the new ray has dot product
+            // a*cos(theta) - abs(b)*sin(theta) with the saved ray on the nearer side.
+            let either = abs(b) * distance < 0.01
+            let angle = acos(min(1, Self.maxDot / sqrt(a * a + b * b)))
+            // Near the starting position avoid flickering arrows. Quote enough for either side.
+            let delta = atan2(abs(b), a)
+            let shift = distance * tan(either ? angle + delta : angle - delta)
+            if shift < best {
+                best = shift
+                side = either ? .either : (b > 0 ? .left : .right)
+            }
+        }
+        guard best.isFinite else { return .findingMesh }
+        // Check the actual rounded instruction against the same 5 m limit as photo coverage.
+        let cm = max(1, Int(ceil(best * 100)))
+        let step = Float(cm) / 100
+        guard distance * distance + step * step < 25 else { return .moveCloser }
+        return .move(side, centimetres: cm)
+    }
+}
+
+/// One extra automatic attempt when the usual movement gate would miss the second angle.
+/// A failed verification must not fill the scan with identical attempts. A later
+/// position can still qualify even if the last shot was also a guided shot.
+struct SecondAngleGate {
+    private var readyAt: SIMD3<Float>?
+    private var attemptedAt: SIMD3<Float>?
+    private let tolerance: Float = 0.03
+
+    mutating func update(_ guide: CoverageGuide, at position: SIMD3<Float>) -> CoverageGuide {
+        readyAt = nil
+        if let attempt = attemptedAt, simd_distance(attempt, position) >= tolerance {
+            attemptedAt = nil
+        }
+        guard guide == .ready else { return guide }
+        guard attemptedAt == nil else { return .unverified }
+        readyAt = position
+        return .ready
+    }
+
+    func ready(at position: SIMD3<Float>) -> Bool {
+        guard let readyAt else { return false }
+        return simd_distance(readyAt, position) < tolerance
+    }
+
+    mutating func requested(at position: SIMD3<Float>) {
+        if ready(at: position) { attemptedAt = position }
+        readyAt = nil
     }
 }

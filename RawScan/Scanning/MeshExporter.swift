@@ -29,7 +29,8 @@ enum MeshExporter {
         }
     }
 
-    static func writeOBJ(anchors: [ARMeshAnchor], to url: URL) throws -> Stats {
+    static func writeOBJ(anchors: [ARMeshAnchor], to url: URL,
+                         space: RecordingSpace = RecordingSpace()) throws -> Stats {
         guard anchors.contains(where: { $0.geometry.faces.count > 0 }) else { throw EmptyMesh() }
         // Only publish mesh.obj once all writes have succeeded. Leave interrupted data
         // clearly marked as partial in the recovery folder alongside any saved images.
@@ -38,7 +39,7 @@ enum MeshExporter {
         let handle = try FileHandle(forWritingTo: partial)
         let stats: Stats
         do {
-            stats = try write(anchors: anchors, to: handle)
+            stats = try write(anchors: anchors, to: handle, space: space)
             try handle.synchronize()
             try handle.close()
         } catch {
@@ -49,7 +50,7 @@ enum MeshExporter {
         return stats
     }
 
-    private static func write(anchors: [ARMeshAnchor], to handle: FileHandle) throws -> Stats {
+    private static func write(anchors: [ARMeshAnchor], to handle: FileHandle, space: RecordingSpace) throws -> Stats {
         var text = ""
         text.reserveCapacity(2 << 20)
         func flushIfNeeded(force: Bool = false) throws {
@@ -70,7 +71,7 @@ enum MeshExporter {
                   geometry.faces.bytesPerIndex == 2 || geometry.faces.bytesPerIndex == 4 else {
                 throw CocoaError(.fileReadCorruptFile)
             }
-            let transform = anchor.transform
+            let transform = space.transform(anchor.transform)
             let vertexBase = stats.vertices // OBJ indices are global and 1-based.
 
             stats.anchors += 1
