@@ -135,11 +135,108 @@ final class ScanStore: ObservableObject {
         let destination = FileManager.default.temporaryDirectory
             .appendingPathComponent(record.folder.lastPathComponent)
             .appendingPathExtension("zip")
-        try? FileManager.default.removeItem(at: destination)
+        try Self.zip(folder: record.folder, to: destination)
+        return destination
+    }
 
+    /// Zips a scan as several ZIP files of at most about `maxBytes` each, for apps that refuse large uploads.
+    /// Each part is a normal ZIP with the same top folder; unzipping all parts into one place gives the
+    /// complete scan folder. Part 1 has every top-level file (scan.json, README.txt, mesh, .jsonl lists); the
+    /// files in subfolders (keyframes/, photos/, …) follow in order, and the files of one frame (same number)
+    /// stay in the same part. Every part also has PARTS.txt. Files are not changed or split.
+    /// Returns one URL when everything fits in a single part.
+    func makeZipParts(for record: ScanRecord, maxBytes: Int) throws -> [URL] {
+        let fileManager = FileManager.default
+        let folder = record.folder.standardizedFileURL
+        let name = folder.lastPathComponent
+
+        // Every file with its path inside the scan folder and its size.
+        var topLevel: [(path: String, size: Int)] = []
+        var nested: [(path: String, size: Int)] = []
+        for path in try fileManager.subpathsOfDirectory(atPath: folder.path) {
+            let attributes = try fileManager.attributesOfItem(atPath: folder.appendingPathComponent(path).path)
+            guard attributes[.type] as? FileAttributeType == .typeRegular else { continue }
+            let entry = (path: path, size: (attributes[.size] as? NSNumber)?.intValue ?? 0)
+            if path.contains("/") { nested.append(entry) } else { topLevel.append(entry) }
+        }
+        nested.sort { $0.path < $1.path }
+
+        // Group nested files by folder and frame number (e.g. photos/photo_000012.jpg and depth_000012.bin).
+        func groupKey(_ path: String) -> String {
+            let folderPart = (path as NSString).deletingLastPathComponent
+            let stem = ((path as NSString).lastPathComponent as NSString).deletingPathExtension
+            let digits = stem.reversed().prefix { $0.isNumber }
+            return digits.isEmpty ? path : folderPart + "#" + String(digits.reversed())
+        }
+        var groups: [[(path: String, size: Int)]] = []
+        var groupIndex: [String: Int] = [:]
+        for entry in nested {
+            let key = groupKey(entry.path)
+            if let index = groupIndex[key] {
+                groups[index].append(entry)
+            } else {
+                groupIndex[key] = groups.count
+                groups.append([entry])
+            }
+        }
+
+        var parts: [[String]] = [topLevel.map(\.path)]
+        var partSize = topLevel.reduce(0) { $0 + $1.size }
+        for group in groups {
+            let size = group.reduce(0) { $0 + $1.size }
+            if partSize + size > maxBytes && !parts[parts.count - 1].isEmpty {
+                parts.append([])
+                partSize = 0
+            }
+            parts[parts.count - 1].append(contentsOf: group.map(\.path))
+            partSize += size
+        }
+        if parts.count == 1 { return [try makeZip(for: record)] }
+
+        var urls: [URL] = []
+        for (index, files) in parts.enumerated() {
+            let number = index + 1
+            let staging = fileManager.temporaryDirectory
+                .appendingPathComponent("zip-part-\(UUID().uuidString)")
+            let root = staging.appendingPathComponent(name)
+            defer { try? fileManager.removeItem(at: staging) }
+            try fileManager.createDirectory(at: root, withIntermediateDirectories: true)
+            for path in files {
+                let target = root.appendingPathComponent(path)
+                try fileManager.createDirectory(at: target.deletingLastPathComponent(),
+                                                withIntermediateDirectories: true)
+                // A hard link costs no space; copy if the file system refuses.
+                do {
+                    try fileManager.linkItem(at: folder.appendingPathComponent(path), to: target)
+                } catch {
+                    try fileManager.copyItem(at: folder.appendingPathComponent(path), to: target)
+                }
+            }
+            let note = """
+                RawScan export, part \(number) of \(parts.count) of scan \(name).
+                Unzip all \(parts.count) parts into the same folder. Together they make the complete scan \
+                folder \(name)/; no file is split across parts. Part 1 has scan.json, README.txt, the mesh \
+                and the .jsonl lists. The other parts hold more of the subfolders (keyframes/, photos/, ...), \
+                in order; the files of one frame (same number) are always in the same part.
+                This part has \(files.count) files.
+
+                """
+            try note.write(to: root.appendingPathComponent("PARTS.txt"), atomically: true, encoding: .utf8)
+
+            let destination = fileManager.temporaryDirectory
+                .appendingPathComponent("\(name)-part\(number)of\(parts.count)")
+                .appendingPathExtension("zip")
+            try Self.zip(folder: root, to: destination)
+            urls.append(destination)
+        }
+        return urls
+    }
+
+    private static func zip(folder: URL, to destination: URL) throws {
+        try? FileManager.default.removeItem(at: destination)
         var coordinatorError: NSError?
         var copyError: Error?
-        NSFileCoordinator().coordinate(readingItemAt: record.folder, options: .forUploading,
+        NSFileCoordinator().coordinate(readingItemAt: folder, options: .forUploading,
                                        error: &coordinatorError) { zipURL in
             do {
                 try FileManager.default.copyItem(at: zipURL, to: destination)
@@ -148,6 +245,5 @@ final class ScanStore: ObservableObject {
             }
         }
         if let error = coordinatorError ?? copyError { throw error }
-        return destination
     }
 }

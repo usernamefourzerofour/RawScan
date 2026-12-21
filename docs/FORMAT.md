@@ -4,6 +4,16 @@ Each scan is a folder `Documents/Scans/<yyyyMMdd-HHmmss>-<mode>/` (exported as a
 The app writes the same text as `README.txt` into every scan, so an agent can read a ZIP on its own.
 Source of truth: `RawScan/Store/ScanReadme.swift` (keep this file in sync).
 
+### Export in parts
+
+For apps with an upload limit, a scan can also be exported as several ZIP files,
+`<folder>-part<N>of<M>.zip`, each at most about 25, 50, 100 or 250 MB (the user picks).
+Each part is a normal ZIP with the same top folder; unzip all parts into the same place to get the
+complete scan folder. No file is split or changed. Part 1 has every top-level file (`scan.json`,
+`README.txt`, mesh, `.jsonl` lists); the files in subfolders (`keyframes/`, `photos/`, …) follow in
+name order, and files of the same frame number stay in the same part. Every part also has
+`PARTS.txt` (export only, not in the scan folder), which says which part it is and how to join them.
+
 ## scan.json
 
 ```json

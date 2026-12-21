@@ -89,8 +89,13 @@ struct ScanDetailView: View {
             }
 
             Section {
-                Button {
-                    exportZip()
+                Menu {
+                    Button("One ZIP file") { exportZip(partMegabytes: nil) }
+                    Section("In parts, for apps with an upload limit") {
+                        ForEach([25, 50, 100, 250], id: \.self) { megabytes in
+                            Button("Parts of up to \(megabytes) MB") { exportZip(partMegabytes: megabytes) }
+                        }
+                    }
                 } label: {
                     if isZipping {
                         ProgressView()
@@ -115,7 +120,7 @@ struct ScanDetailView: View {
             PlaybackView(folder: record.folder)
         }
         .sheet(item: $shareItem) { item in
-            ShareSheet(items: [item.url])
+            ShareSheet(items: item.urls)
         }
         .confirmationDialog("Delete this scan?", isPresented: $confirmDelete, titleVisibility: .visible) {
             Button("Delete", role: .destructive) {
@@ -132,7 +137,8 @@ struct ScanDetailView: View {
         store.update(record, name: name.isEmpty ? record.metadata.name : name, notes: notes)
     }
 
-    private func exportZip() {
+    /// One ZIP, or with `partMegabytes` several ZIP parts of at most that size.
+    private func exportZip(partMegabytes: Int?) {
         saveEdits()
         isZipping = true
         errorText = nil
@@ -140,11 +146,16 @@ struct ScanDetailView: View {
         current.metadata.name = name
         current.metadata.notes = notes
         DispatchQueue.global(qos: .userInitiated).async {
-            let result = Result { try store.makeZip(for: current) }
+            let result = Result { () throws -> [URL] in
+                if let partMegabytes {
+                    return try store.makeZipParts(for: current, maxBytes: partMegabytes * 1_000_000)
+                }
+                return [try store.makeZip(for: current)]
+            }
             DispatchQueue.main.async {
                 isZipping = false
                 switch result {
-                case .success(let url): shareItem = ShareItem(url: url)
+                case .success(let urls): shareItem = ShareItem(urls: urls)
                 case .failure(let error): errorText = error.localizedDescription
                 }
             }
@@ -154,7 +165,7 @@ struct ScanDetailView: View {
 
 struct ShareItem: Identifiable {
     let id = UUID()
-    let url: URL
+    let urls: [URL]
 }
 
 struct ShareSheet: UIViewControllerRepresentable {

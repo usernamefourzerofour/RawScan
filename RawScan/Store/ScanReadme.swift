@@ -17,6 +17,10 @@ enum ScanReadme {
 
     Start with scan.json: mode, date, duration, device, notes from the user (often reference
     measurements taken with a tape measure; use them to check scale), the list of files and stats.
+    If this scan came as several ZIP files (name ends in -partNofM, each with a PARTS.txt), unzip
+    all parts into the same folder first; together they make the complete scan folder, and no file
+    is split across parts.
+
     "lighting" says what light the app added: "ambient" (none), "torch" (the rear flash LED, at
     least part of the time; it moves with the phone) or "screen" (a white screen lit the object
     from the front). It affects the colour images only, not the depth.
