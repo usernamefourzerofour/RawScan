@@ -50,11 +50,16 @@ final class PhotoCoverage {
         func make(_ color: UIColor, opacity: Float, lines: Bool) -> UnlitMaterial {
             var material = UnlitMaterial(color: color)
             material.blending = .transparent(opacity: .init(floatLiteral: opacity))
-            material.triangleFillMode = lines ? .lines : .fill
+            if #available(iOS 18.0, *) {
+                material.triangleFillMode = lines ? .lines : .fill
+            }
             return material
         }
-        return [make(.white, opacity: 0.35, lines: true),
-                make(lime, opacity: 0.95, lines: true),
+        // A net needs iOS 18 (line fill mode); iOS 17 draws faint surfaces instead.
+        let netOpacity: Float
+        if #available(iOS 18.0, *) { netOpacity = 1 } else { netOpacity = 0.25 }
+        return [make(.white, opacity: 0.35 * netOpacity, lines: true),
+                make(lime, opacity: 0.95 * netOpacity, lines: true),
                 make(lime, opacity: 0.22, lines: false)]
     }()
 
