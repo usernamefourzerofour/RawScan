@@ -12,10 +12,17 @@ computer or by an agent, where there is more power and the raw data is still int
 | --- | --- | --- |
 | **LiDAR mesh** | Rear LiDAR + wide camera | Raw ARKit mesh (`mesh.obj`, world coordinates, grouped by wall/floor/ceiling/…), plus a keyframe about once a second: JPEG, LiDAR depth, confidence, camera pose and intrinsics. |
 | **Room (RoomPlan)** | Rear LiDAR | Apple RoomPlan's parametric room (`room.usdz`, `room.json`) plus the raw `CapturedRoomData`. |
-| **TrueDepth object** | Front TrueDepth camera | Unfiltered depth maps (Float32, meters), colour frames, full camera calibration and phone attitude. No mesh is built on the phone. |
+| **TrueDepth object** | Front TrueDepth camera | Unfiltered depth maps (Float32, meters), colour frames, camera calibration and phone attitude when available. No mesh is built on the phone. |
 
 Requires an iPhone with LiDAR (iPhone 12 Pro or later Pro models) for the LiDAR and RoomPlan modes, and Face ID
 for TrueDepth.
+
+## Photographing a LiDAR mesh
+
+With photos enabled, the legend shows where to move next. **Magenta** means no candidate photo.
+For **amber**, move sideways while keeping the same area in view. **Lime** means two saved photos
+with matching depth taken from angles at least 8° apart. Rotating in place gives no extra angle.
+These colours guide capture. Always check sharpness and visibility against the exported files.
 
 ## Viewing
 
@@ -37,6 +44,13 @@ For a LiDAR recording, choose **Export as ZIP → Base only** to send the whole 
 smaller JPEGs and corresponding raw depth in one file. Pick the maximum size for the receiving app.
 For the original images too, split a complete or light export. Send the ZIP ending in `-base.zip`
 first. Each additional part carries the poses needed to place its images independently.
+
+Each archive contains a part manifest under `export/`. Send the ZIPs intact. An AI can use their
+IDs to detect mixed sets, list missing parts and match camera poses to available files. The enclosed
+README explains geometry, camera conventions and raw binary layout without requiring this repository.
+
+For a local check, run `python3 tools/check_export.py scan*.zip` with the ZIPs from one export.
+Run the synthetic validator tests with `python3 -B -m unittest discover -s tools`.
 
 The full format is in [docs/FORMAT.md](docs/FORMAT.md).
 

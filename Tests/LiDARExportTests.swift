@@ -145,7 +145,7 @@ final class LiDARExportTests: XCTestCase {
         XCTAssertLessThanOrEqual(zip.count, 1_000_000)
         XCTAssertTrue(zip.starts(with: [0x50, 0x4b, 0x03, 0x04]))
         // ZIP directory names are stored uncompressed, regardless of the compression of the entries.
-        for path in ["mesh.obj", "scan.json", "README.txt", "photos.jsonl", "frames.jsonl",
+        for path in ["mesh.obj", "scan.json", "README.txt", "photos.jsonl", "frames.jsonl", "export/part-0001.json",
                      "base.jsonl", "base/photo_000001.jpg", "base/image_000001.jpg", "photos/depth_000001.bin"] {
             XCTAssertNotNil(zip.range(of: Data(path.utf8)), path)
         }
@@ -164,5 +164,54 @@ final class LiDARExportTests: XCTestCase {
         let first = try XCTUnwrap(samples(in: target).first)
         XCTAssertNil(first.depth)
         XCTAssertNil(first.confidence)
+    }
+
+    func testSameSecondCapturesAreIndependentAndNamesSurviveReload() throws {
+        let (_, target) = try fixture()
+        let store = ScanStore(root: target)
+        let instant = Date()
+        let first = try store.makeFolder(for: .lidarMesh, at: instant)
+        let capture = CaptureResult(folder: first, mode: .lidarMesh, startedAt: instant, duration: 1,
+                                    coordinateSystem: "Test", files: [], stats: [:])
+        let record = try store.finish(capture)
+        let year = Calendar.current.component(.year, from: instant)
+        let name = "LiDAR mesh workshop \(year)"
+        try store.update(record, name: name, notes: "Test")
+        let second = try store.makeFolder(for: .lidarMesh, at: instant)
+        XCTAssertNotEqual(first, second)
+        store.discard(folder: second)
+        store.reload()
+        XCTAssertEqual(store.scans.first?.metadata.name, name)
+        XCTAssertEqual(store.scans.first?.id, record.id)
+    }
+
+    func testManifestInventoriesOnlyThisPartAndKeepsCaptureVersion() throws {
+        let (source, target) = try fixture()
+        let store = ScanStore(root: target)
+        let capture = CaptureResult(folder: source, mode: .lidarMesh, startedAt: Date(), duration: 1,
+                                    coordinateSystem: "Test", files: [], stats: [:])
+        var metadata = try store.finish(capture).metadata
+        metadata.formatVersion = 3
+        let id = UUID()
+        try Data([1, 2, 3]).write(to: target.appendingPathComponent("payload.bin"))
+        try ExportManifest.write(in: target, metadata: metadata, exportID: id, kind: .complete,
+                                 number: 2, count: 3, isBase: false)
+        let data = try Data(contentsOf: target.appendingPathComponent("export/part-0002.json"))
+        let manifest = try JSONDecoder().decode(ExportManifest.self, from: data)
+        XCTAssertEqual(manifest.id, id)
+        XCTAssertEqual(manifest.scanID, metadata.id)
+        XCTAssertEqual(manifest.captureFormatVersion, 3)
+        XCTAssertEqual(manifest.partNumber, 2)
+        XCTAssertEqual(manifest.partCount, 3)
+        XCTAssertFalse(manifest.isBase)
+        XCTAssertEqual(manifest.files.map(\.path), ["payload.bin"])
+        XCTAssertEqual(manifest.files.map(\.bytes), [3])
+    }
+
+    func testEmptyMeshCannotBePublished() throws {
+        let (_, target) = try fixture()
+        let obj = target.appendingPathComponent("mesh.obj")
+        XCTAssertThrowsError(try MeshExporter.writeOBJ(anchors: [], to: obj))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: obj.path))
     }
 }

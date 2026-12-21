@@ -10,7 +10,7 @@ enum ScanReadme {
     /// Only written into the temporary ZIP staging folder, including when sharing older scans.
     static var base: String {
         let introduction = """
-        RawScan LiDAR export (format 4)
+        RawScan LiDAR export (format 5)
         ===============================
         Start with the ZIP ending in -base.zip. That ZIP can be used on its own.
         The mesh and the original pose lists cover the whole capture. For images available in the
@@ -42,11 +42,22 @@ enum ScanReadme {
     raw 3D capture data with as little processing on the phone as possible. Processing, cleaning,
     merging and measuring are meant to happen afterwards, e.g. on a computer.
 
-    Start with scan.json: mode, date, duration, device, notes from the user (often reference
-    measurements taken with a tape measure; use them to check scale), the list of files and stats.
-    If this scan came as several ZIP files (each with a PARTS.txt), unzip all parts into the same
-    folder for the full export. A LiDAR base ZIP also works on its own. If there is a LIGHT_EXPORT.txt,
-    keyframes/ was left out on purpose; read it.
+    How to read this scan
+    ---------------------
+    1. Read scan.json for the scan ID, mode, units, coordinate system, stats and notes. Notes may
+       include measured dimensions for checking scale. Keep measurements separate from estimates.
+    2. In exports, read export/part-NNNN.json in each archive before merging. Combine only equal
+       scanID and export id. partNumber starts at 1. Compare received numbers against partCount.
+       files lists the paths and byte counts in this ZIP except the manifest itself. Paths are
+       relative to this folder. captureFormatVersion identifies the original recording format.
+    3. kind is complete, light (no original keyframes) or base (reduced images). isBase identifies
+       the independent LiDAR base. Combine parts in any order. Ignore identical duplicates.
+       Report missing parts and conflicting copies. You can use a base on its own.
+    4. scan.json describes the whole recording. A pose in a JSONL list does not guarantee that its
+       image is in this ZIP. Match by relative path. Count only available images and do not count
+       a preview and its sourceImage twice. Prefer the original when both are available.
+    5. Check each binary length against width * height * bytes per pixel. Exclude invalid samples.
+       Report coverage gaps, registration uncertainty and any geometry added during reconstruction.
 
     "lighting" says what light the app added: "ambient" (none), "torch" (the rear flash LED, at
     least part of the time; it moves with the phone) or "screen" (a white screen lit the object
@@ -88,8 +99,8 @@ enum ScanReadme {
                                             Scale intrinsics by depthWidth / imageWidth to use them for depth.
             keyframes/confidence_NNNNNN.bin LiDAR confidence, UInt8 per pixel: 0 low, 1 medium, 2 high.
 
-            photos.jsonl (only if full-resolution photos were taken)
-              Sharp photos with pose. The user picks the resolution: the camera's full resolution (ARKit
+            photos.jsonl (only if photos were saved)
+              Photos with pose. The user picks the resolution: the camera's full resolution (ARKit
               high-resolution frame capture, 12 MP on current iPhones) or the camera stream ARKit tracks with
               (1920x1440). imageWidth/imageHeight give the size; nothing is scaled. Taken
               automatically while the phone moved slowly and had moved or turned since the last photo
@@ -102,10 +113,29 @@ enum ScanReadme {
               intrinsics are for; scale by imageWidth / cameraImageWidth if they differ), depth, confidence,
               depthWidth, depthHeight (only if ARKit delivered LiDAR depth with the photo), intrinsics (3x3,
               pixels), cameraTransform (4x4, camera-to-world, same conventions as frames.jsonl),
-              nearestKeyframe (index of the last keyframe saved before the photo, for its depth map).
-            photos/photo_NNNNNN.jpg      Full-resolution colour photo from the wide camera.
+              nearestKeyframe (an earlier or simultaneous keyframe, when available), reliableTracking
+              (optional, true when tracking was normal and phone motion was within the capture limits).
+              Use the photo's own depth. Reproject any other frame through its own camera pose first.
+            photos/photo_NNNNNN.jpg      Original colour photo from the wide camera.
             photos/depth_NNNNNN.bin      LiDAR depth (Float32, meters), if present.
             photos/confidence_NNNNNN.bin LiDAR confidence (UInt8: 0 low, 1 medium, 2 high), if present.
+
+            Reconstructing LiDAR observations
+              For either image or depth, scale row 1 of K by targetWidth / referenceWidth and row 2
+              by targetHeight / referenceHeight. Use cameraImageWidth/Height as the reference if
+              present, otherwise imageWidth/Height. Do not rotate the image without updating K.
+              At column u and row v (top left), z is positive depth along the optical axis, in meters.
+              Use worldPoint = cameraTransform @ [(u-cx)*z/fx, -(v-cy)*z/fy, -z, 1].
+              A transform may drift. Check reprojection and visibility against depth and mesh.
+
+            Live mesh legend (guidance only)
+              Magenta means no candidate photo, amber means revisit, lime means two saved photos
+              with reliableTracking and matching depth from directions at least 8 degrees apart.
+              Keyframes do not count toward lime. The live colours are not baked into mesh.obj.
+              A base may omit views, so check the available photos again. The tracking flag is not
+              a sharpness measurement. Older photos without that field have unknown tracking quality.
+              If present, stats.failedPhotos and failedKeyframes count requests without a saved sample,
+              including dropped requests and photos still awaiting a camera response at stop.
 
             """
         case .roomPlan:
@@ -117,7 +147,7 @@ enum ScanReadme {
                            "dimensions" (meters), "transform" (4x4 simd matrix in Apple's own Codable
                            encoding, NOT the row-major convention above; check the order), category and
                            confidence.
-            roomData.json  Apple's CapturedRoomData: the raw, unprocessed capture data, encoded as JSON.
+            roomData.json  Optional raw CapturedRoomData when Apple supplied it and saving succeeded.
                            Can be re-processed later with RoomBuilder on an Apple device.
 
             Note: RoomPlan always does its own processing on the device to produce room.usdz/room.json.
@@ -129,20 +159,23 @@ enum ScanReadme {
             Mode: trueDepth (front TrueDepth camera)
             ----------------------------------------
             No mesh is built on the phone. To build one, fuse the depth frames (e.g. TSDF fusion with
-            ICP registration between frames). The object was usually turned in front of a phone that
-            stood still, or the phone was moved around the object; the attitude in each frame tells which.
+            ICP registration between frames). There are no world poses. Phone attitude describes
+            rotation only. It cannot determine translation or the motion of the object.
 
-            calibration.json
+            calibration.json (only when camera calibration was available)
               intrinsicMatrix (3x3, pixels, valid for intrinsicMatrixReferenceDimensions),
               intrinsicMatrixReferenceDimensions, extrinsicMatrix (3x4), pixelSize (mm),
               lensDistortionCenter, lensDistortionLookupTable, inverseLensDistortionLookupTable.
               Scale the intrinsics to the depth and colour resolutions given in frames.jsonl.
+              Distortion tables can be empty. Report missing calibration rather than guessing it.
 
             frames.jsonl
               One JSON object per captured frame: index, timestamp, color, depth, colorWidth,
               colorHeight, depthWidth, depthHeight, depthDataQuality ("high"/"low"),
-              depthDataAccuracy ("absolute"/"relative"), attitude (quaternion x, y, z, w of the phone
-              from Core Motion, reference frame xArbitraryZVertical), gravity (x, y, z in g).
+              depthDataAccuracy ("absolute"/"relative"), optional attitude (quaternion x, y, z, w of
+              the phone from Core Motion, xArbitraryZVertical), optional gravity (x, y, z in g).
+              stats.skippedFramePairs, if present, counts pairs rejected during buffer conversion.
+              These counters do not include frames dropped by the sensor.
             frames/color_NNNNNN.jpg   Colour image, registered to the depth map.
             frames/depth_NNNNNN.bin   Depth (Float32, meters). Unfiltered: holes are kept as 0/NaN.
 

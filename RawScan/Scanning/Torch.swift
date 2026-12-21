@@ -45,12 +45,12 @@ final class TorchController: ObservableObject {
         guard device.torchMode != wanted else { return }
         do {
             try device.lockForConfiguration()
+            defer { device.unlockForConfiguration() }
             if isOn {
                 try device.setTorchModeOn(level: AVCaptureDevice.maxAvailableTorchLevel)
             } else {
                 device.torchMode = .off
             }
-            device.unlockForConfiguration()
         } catch {
             // The camera can be busy for a moment; the timer tries again.
         }

@@ -1,4 +1,5 @@
 import Foundation
+import Combine
 import ARKit
 import RealityKit
 
@@ -84,7 +85,8 @@ final class LiDARMeshSession: NSObject, ObservableObject, ARSessionDelegate {
     @Published private(set) var trackingText = ""
     @Published private(set) var keyframeCount = 0
     @Published private(set) var meshAnchorCount = 0
-    /// Full-resolution photos saved in this recording.
+    @Published private(set) var saveWarning = ""
+    /// Photos committed to disk, including the corresponding pose row.
     @Published private(set) var photoCount = 0
     /// Viewfinder guide for automatic photos: whether the phone moves slowly enough for a sharp photo.
     enum PhotoGuide { case hidden, steady, tooFast }
@@ -100,12 +102,18 @@ final class LiDARMeshSession: NSObject, ObservableObject, ARSessionDelegate {
     private let ioQueue = DispatchQueue(label: "rawscan.lidar.io")
     private var framesWriter: JSONLinesWriter?
     private var lastKeyframeTime: TimeInterval = 0
+    private var keyframeInFlight = false
+    private var requestedKeyframes = 0
+    /// Serial IO queue only. A high-resolution response can arrive after a newer keyframe.
+    private var committedKeyframeTimes: [TimeInterval] = []
+    private var requestedPhotos = 0
+    private var warningID = 0
     private var startedAt = Date()
 
     // Full-resolution photos. Taken automatically at `photoRate` while the phone moves slowly and has
     // moved or turned since the last photo, or by hand with `takePhoto()`. Only one capture runs at a time.
     private var photosWriter: JSONLinesWriter?
-    /// Draws the live mesh: a magenta net, lime where it is already in a photo.
+    /// Receives only photos that can also be found by a reader of the exported scan.
     private var coverage: PhotoCoverage!
     private var lastCoverageRefresh: TimeInterval = 0
     private var photoInFlight = false
@@ -138,20 +146,36 @@ final class LiDARMeshSession: NSObject, ObservableObject, ARSessionDelegate {
     /// Restarts the session with scene reconstruction: tracking and the mesh start from zero here, so the
     /// world origin is where the phone is when recording starts.
     func record() {
+        guard state == .ready else { return }
         startedAt = Date()
         lastKeyframeTime = 0
         lastPhotoTimestamp = 0
         lastPhotoTransform = nil
+        previousTransform = nil
         smoothedSpeed = nil
         coverage.reset()
+        lastCoverageRefresh = 0
+        saveWarning = ""
+        keyframeInFlight = false
+        photoInFlight = false
+        requestedPhotos = 0
+        requestedKeyframes = 0
+        ioQueue.async { self.committedKeyframeTimes.removeAll() }
         photoCount = 0
+        keyframeCount = 0
         if captureKeyframes {
-            try? FileManager.default.createDirectory(at: folder.appendingPathComponent("keyframes"),
-                                                     withIntermediateDirectories: true)
-            try? FileManager.default.createDirectory(at: folder.appendingPathComponent("photos"),
-                                                     withIntermediateDirectories: true)
-            framesWriter = JSONLinesWriter(url: folder.appendingPathComponent("frames.jsonl"), queue: ioQueue)
-            photosWriter = JSONLinesWriter(url: folder.appendingPathComponent("photos.jsonl"), queue: ioQueue)
+            do {
+                for directory in ["keyframes", "photos"] {
+                    try FileManager.default.createDirectory(at: folder.appendingPathComponent(directory),
+                                                            withIntermediateDirectories: true)
+                }
+                framesWriter = try JSONLinesWriter(url: folder.appendingPathComponent("frames.jsonl"), queue: ioQueue)
+                photosWriter = try JSONLinesWriter(url: folder.appendingPathComponent("photos.jsonl"), queue: ioQueue)
+            } catch {
+                framesWriter = nil
+                state = .failed(error.localizedDescription)
+                return
+            }
         }
         arView.session.run(makeConfiguration(meshing: true), options: [.resetTracking, .removeExistingAnchors])
         state = .recording
@@ -180,42 +204,58 @@ final class LiDARMeshSession: NSObject, ObservableObject, ARSessionDelegate {
 
     func cancel() {
         arView.session.pause()
+        coverage.reset()
+        state = .ready
+        let frames = framesWriter
+        let photos = photosWriter
+        framesWriter = nil
+        photosWriter = nil
+        ioQueue.async {
+            try? frames?.closeOnQueue()
+            try? photos?.closeOnQueue()
+        }
     }
 
     /// Stops the session and writes mesh.obj. Calls back on the main queue.
     func finish(completion: @escaping (Result<CaptureResult, Error>) -> Void) {
+        guard state == .recording else { return }
         state = .exporting
         let anchors = arView.session.currentFrame?.anchors.compactMap { $0 as? ARMeshAnchor } ?? []
         arView.session.pause()
         let duration = Date().timeIntervalSince(startedAt)
-        let keyframes = keyframeCount
-        let photos = photoCount
+        let frames = framesWriter
+        let pictures = photosWriter
+        let frameRequests = requestedKeyframes
+        let photoRequests = requestedPhotos
         let folder = self.folder
         let startedAt = self.startedAt
-        // Waits for queued keyframe lines, then closes frames.jsonl (must not run on ioQueue itself).
-        framesWriter?.close()
+        // Discard late ARKit responses and let queued disk operations finish before closing the lists.
         framesWriter = nil
-        // A photo that arrives after this is dropped.
-        photosWriter?.close()
         photosWriter = nil
         photoGuide = .hidden
         coverage.reset()
 
         ioQueue.async {
             do {
+                try frames?.closeOnQueue()
+                try pictures?.closeOnQueue()
+                let keyframes = frames?.count ?? 0
+                let photos = pictures?.count ?? 0
                 let stats = try MeshExporter.writeOBJ(anchors: anchors, to: folder.appendingPathComponent("mesh.obj"))
                 var files = [ScanFile(path: "mesh.obj", description: "Raw ARKit mesh in world coordinates (meters), grouped by classification.")]
                 if keyframes > 0 {
                     files.append(ScanFile(path: "frames.jsonl", description: "One line per keyframe: pose, intrinsics and file names."))
                     files.append(ScanFile(path: "keyframes/", description: "Keyframe images (JPEG), LiDAR depth (Float32) and confidence (UInt8)."))
+                } else if frames != nil {
+                    try FileManager.default.removeItem(at: folder.appendingPathComponent("frames.jsonl"))
+                    try FileManager.default.removeItem(at: folder.appendingPathComponent("keyframes"))
                 }
                 if photos > 0 {
-                    files.append(ScanFile(path: "photos.jsonl", description: "One line per full-resolution photo: pose, intrinsics, file names and the nearest keyframe."))
-                    files.append(ScanFile(path: "photos/", description: "Full-resolution photos (JPEG) from the wide camera, taken during the scan."))
-                } else {
-                    // Created at the start of the recording when photos are on; nothing was written to it.
-                    try? FileManager.default.removeItem(at: folder.appendingPathComponent("photos.jsonl"))
-                    try? FileManager.default.removeItem(at: folder.appendingPathComponent("photos"))
+                    files.append(ScanFile(path: "photos.jsonl", description: "Saved photos with camera pose, intrinsics, tracking reliability and file paths."))
+                    files.append(ScanFile(path: "photos/", description: "Wide-camera JPEGs and associated raw depth and confidence maps where available."))
+                } else if pictures != nil {
+                    try FileManager.default.removeItem(at: folder.appendingPathComponent("photos.jsonl"))
+                    try FileManager.default.removeItem(at: folder.appendingPathComponent("photos"))
                 }
                 let result = CaptureResult(
                     folder: folder,
@@ -225,7 +265,8 @@ final class LiDARMeshSession: NSObject, ObservableObject, ARSessionDelegate {
                     coordinateSystem: "ARKit world: right-handed, Y up (gravity), origin where recording started, meters",
                     files: files,
                     stats: ["meshAnchors": stats.anchors, "vertices": stats.vertices,
-                            "faces": stats.faces, "keyframes": keyframes, "photos": photos]
+                            "faces": stats.faces, "keyframes": keyframes, "photos": photos,
+                            "failedKeyframes": frameRequests - keyframes, "failedPhotos": photoRequests - photos]
                 )
                 DispatchQueue.main.async { completion(.success(result)) }
             } catch {
@@ -243,7 +284,7 @@ final class LiDARMeshSession: NSObject, ObservableObject, ARSessionDelegate {
         let anchors = frame.anchors.reduce(0) { $0 + ($1 is ARMeshAnchor ? 1 : 0) }
         if anchors != meshAnchorCount { meshAnchorCount = anchors }
         sendWatchPreview(frame)
-        // The live mesh is drawn by `coverage` (magenta, lime where photographed), also without photos.
+        // Show the mesh even when photo capture is off.
         if state == .recording, frame.timestamp - lastCoverageRefresh >= 0.5 {
             lastCoverageRefresh = frame.timestamp
             coverage.refresh()
@@ -256,7 +297,11 @@ final class LiDARMeshSession: NSObject, ObservableObject, ARSessionDelegate {
         }
         if frame.timestamp - lastKeyframeTime >= keyframeInterval {
             lastKeyframeTime = frame.timestamp
-            saveKeyframe(frame)
+            requestedKeyframes += 1
+            if !keyframeInFlight, let writer = framesWriter {
+                keyframeInFlight = true
+                queueSample(Sample(frame), writer: writer, trigger: nil, reliableTracking: true)
+            }
         }
         updateSpeed(transform: frame.camera.transform, timestamp: frame.timestamp)
         updatePhotoGuide()
@@ -297,6 +342,8 @@ final class LiDARMeshSession: NSObject, ObservableObject, ARSessionDelegate {
     }
 
     func session(_ session: ARSession, didFailWithError error: Error) {
+        guard state != .exporting else { return }
+        if state == .recording { cancel() }
         state = .failed(error.localizedDescription)
     }
 
@@ -349,96 +396,197 @@ final class LiDARMeshSession: NSObject, ObservableObject, ARSessionDelegate {
 
     private func shouldTakeAutomaticPhoto(transform: simd_float4x4, timestamp: TimeInterval) -> Bool {
         guard !photoInFlight, photosWriter != nil, let rate = photoRate.automatic,
-              let smoothedSpeed, smoothedSpeed < steadySpeed, smoothedAngularSpeed < steadyAngularSpeed,
-              timestamp - lastPhotoTimestamp >= rate.interval else { return false }
+              steady, timestamp - lastPhotoTimestamp >= rate.interval else { return false }
         guard let last = lastPhotoTransform else { return true }
         return Self.distance(last, transform) >= rate.move || Self.angle(last, transform) >= rate.turn
     }
 
+    private var steady: Bool {
+        guard let smoothedSpeed else { return false }
+        return smoothedSpeed < steadySpeed && smoothedAngularSpeed < steadyAngularSpeed
+    }
+
     private func capturePhoto(trigger: String) {
-        guard state == .recording, photosWriter != nil, !photoInFlight else { return }
+        guard state == .recording, let writer = photosWriter, !photoInFlight else { return }
         photoInFlight = true
+        requestedPhotos += 1
+        // Throttle even failed requests, e.g. if high-resolution capture is temporarily unavailable.
+        let steadyAtRequest: Bool
+        if let frame = arView.session.currentFrame {
+            lastPhotoTimestamp = frame.timestamp
+            if case .normal = frame.camera.trackingState { steadyAtRequest = steady } else { steadyAtRequest = false }
+        } else {
+            steadyAtRequest = false
+        }
         switch photoResolution {
         case .full:
             arView.session.captureHighResolutionFrame { [weak self] frame, _ in
-                DispatchQueue.main.async { self?.savePhoto(frame, trigger: trigger) }
+                // The callback need not run on the main queue. Extract data before crossing queues.
+                let sample = frame.map(Sample.init)
+                DispatchQueue.main.async {
+                    self?.receivePhoto(sample, writer: writer, trigger: trigger, steadyAtRequest: steadyAtRequest)
+                }
             }
         case .stream:
-            // The current camera frame as it is; savePhoto copies what it needs right away.
-            savePhoto(arView.session.currentFrame, trigger: trigger)
+            receivePhoto(arView.session.currentFrame.map(Sample.init), writer: writer, trigger: trigger,
+                         steadyAtRequest: steadyAtRequest)
         }
     }
 
-    private struct PhotoLine: Encodable {
-        var index: Int
-        var timestamp: Double
-        var trigger: String
-        var image: String
-        var imageWidth: Int
-        var imageHeight: Int
-        var cameraImageWidth: Int
-        var cameraImageHeight: Int
-        var depth: String?
-        var confidence: String?
-        var depthWidth: Int?
-        var depthHeight: Int?
-        var intrinsics: [Float]
-        var cameraTransform: [Float]
-        var nearestKeyframe: Int?
+    private func warn(_ message: String) {
+        saveWarning = message
+        warningID += 1
+        let sequence = warningID
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+            guard let self, self.warningID == sequence else { return }
+            self.saveWarning = ""
+        }
     }
 
-    private func savePhoto(_ frame: ARFrame?, trigger: String) {
-        photoInFlight = false
-        guard let frame, state == .recording, let writer = photosWriter else { return }
-        photoCount += 1
-        let index = photoCount
-        let name = String(format: "%06d", index)
-        lastPhotoTimestamp = frame.timestamp
-        lastPhotoTransform = frame.camera.transform
+    private func receivePhoto(_ sample: Sample?, writer: JSONLinesWriter, trigger: String, steadyAtRequest: Bool) {
+        // Writer identity also protects a subsequent recording from a stale high-resolution callback.
+        guard state == .recording, photosWriter === writer else { return }
+        guard let sample else {
+            photoInFlight = false
+            warn(String(localized: "Photo not captured. Try again."))
+            return
+        }
+        lastPhotoTimestamp = sample.timestamp
+        queueSample(sample, writer: writer, trigger: trigger,
+                    reliableTracking: sample.normalTracking && steadyAtRequest && steady)
+    }
 
-        // The full-resolution image is kept only until it is encoded on ioQueue; one photo at a time.
-        let image = frame.capturedImage
-        let imageWidth = CVPixelBufferGetWidth(image)
-        let imageHeight = CVPixelBufferGetHeight(image)
-        var depthBytes: Data?
-        var confidenceBytes: Data?
-        var depthSize: (Int, Int)?
-        if let depth = frame.sceneDepth {
-            depthBytes = CaptureIO.packedBytes(of: depth.depthMap, bytesPerPixel: 4)
-            depthSize = (CVPixelBufferGetWidth(depth.depthMap), CVPixelBufferGetHeight(depth.depthMap))
-            if let confidence = depth.confidenceMap {
-                confidenceBytes = CaptureIO.packedBytes(of: confidence, bytesPerPixel: 1)
+    /// Keep a maximum of one camera buffer per stream while the serial IO queue encodes its JPEG.
+    /// The ARFrame and scene depth buffers are released immediately.
+    private struct Sample {
+        let image: CVPixelBuffer
+        let timestamp: TimeInterval
+        let transform: simd_float4x4
+        let intrinsics: simd_float3x3
+        let cameraWidth: Int
+        let cameraHeight: Int
+        let normalTracking: Bool
+        let depth: Data?
+        let confidence: Data?
+        let depthWidth: Int
+        let depthHeight: Int
+
+        init(_ frame: ARFrame) {
+            image = frame.capturedImage
+            timestamp = frame.timestamp
+            transform = frame.camera.transform
+            intrinsics = frame.camera.intrinsics
+            cameraWidth = Int(frame.camera.imageResolution.width)
+            cameraHeight = Int(frame.camera.imageResolution.height)
+            if case .normal = frame.camera.trackingState { normalTracking = true } else { normalTracking = false }
+            let map = frame.sceneDepth?.depthMap
+            let w = map.map { CVPixelBufferGetWidth($0) } ?? 0
+            let h = map.map { CVPixelBufferGetHeight($0) } ?? 0
+            let bytes = map.map { CaptureIO.packedBytes(of: $0, bytesPerPixel: 4) }
+            if w > 0, h > 0, let bytes, bytes.count == w * h * 4 {
+                depth = bytes
+                depthWidth = w
+                depthHeight = h
+                if let c = frame.sceneDepth?.confidenceMap,
+                   CVPixelBufferGetWidth(c) == w, CVPixelBufferGetHeight(c) == h {
+                    let values = CaptureIO.packedBytes(of: c, bytesPerPixel: 1)
+                    confidence = values.count == w * h ? values : nil
+                } else {
+                    confidence = nil
+                }
+            } else {
+                depth = nil
+                confidence = nil
+                depthWidth = 0
+                depthHeight = 0
             }
         }
+    }
 
-        let line = PhotoLine(
-            index: index,
-            timestamp: frame.timestamp,
-            trigger: trigger,
-            image: "photos/photo_\(name).jpg",
-            imageWidth: imageWidth,
-            imageHeight: imageHeight,
-            cameraImageWidth: Int(frame.camera.imageResolution.width),
-            cameraImageHeight: Int(frame.camera.imageResolution.height),
-            depth: depthBytes == nil ? nil : "photos/depth_\(name).bin",
-            confidence: confidenceBytes == nil ? nil : "photos/confidence_\(name).bin",
-            depthWidth: depthSize?.0,
-            depthHeight: depthSize?.1,
-            intrinsics: CaptureIO.rowMajor(frame.camera.intrinsics),
-            cameraTransform: CaptureIO.rowMajor(frame.camera.transform),
-            nearestKeyframe: keyframeCount > 0 ? keyframeCount : nil
-        )
-        writer.append(line)
-        coverage.addPhoto(cameraTransform: frame.camera.transform, intrinsics: frame.camera.intrinsics,
-                          imageWidth: imageWidth, imageHeight: imageHeight, depth: depthBytes,
-                          depthWidth: depthSize?.0 ?? 0, depthHeight: depthSize?.1 ?? 0)
+    /// The two JSONL formats share camera data. Optional fields absent in one stream stay omitted.
+    private struct ImageLine: Encodable {
+        let index: Int
+        let timestamp: Double
+        let trigger: String?
+        let image: String
+        let imageWidth: Int
+        let imageHeight: Int
+        let cameraImageWidth: Int?
+        let cameraImageHeight: Int?
+        let depth: String?
+        let confidence: String?
+        let depthWidth: Int?
+        let depthHeight: Int?
+        let intrinsics: [Float]
+        let cameraTransform: [Float]
+        let nearestKeyframe: Int?
+        let trackingState: String?
+        let reliableTracking: Bool?
+    }
 
+    private func queueSample(_ sample: Sample, writer: JSONLinesWriter, trigger: String?, reliableTracking: Bool) {
+        let photo = trigger != nil
         let folder = self.folder
         ioQueue.async {
-            let photos = folder.appendingPathComponent("photos")
-            try? CaptureIO.jpegData(from: image, quality: 0.92)?.write(to: photos.appendingPathComponent("photo_\(name).jpg"))
-            try? depthBytes?.write(to: photos.appendingPathComponent("depth_\(name).bin"))
-            try? confidenceBytes?.write(to: photos.appendingPathComponent("confidence_\(name).bin"))
+            let index = writer.count + 1
+            let name = String(format: "%06d", index)
+            let prefix = photo ? "photos" : "keyframes"
+            let preceding = photo ? self.committedKeyframeTimes.lastIndex(where: { $0 <= sample.timestamp }) : nil
+            let line = ImageLine(
+                index: index, timestamp: sample.timestamp, trigger: trigger,
+                image: photo ? "photos/photo_\(name).jpg" : "keyframes/image_\(name).jpg",
+                imageWidth: CVPixelBufferGetWidth(sample.image), imageHeight: CVPixelBufferGetHeight(sample.image),
+                cameraImageWidth: photo ? sample.cameraWidth : nil, cameraImageHeight: photo ? sample.cameraHeight : nil,
+                depth: sample.depth == nil ? nil : "\(prefix)/depth_\(name).bin",
+                confidence: sample.confidence == nil ? nil : "\(prefix)/confidence_\(name).bin",
+                depthWidth: sample.depth == nil ? nil : sample.depthWidth,
+                depthHeight: sample.depth == nil ? nil : sample.depthHeight,
+                intrinsics: CaptureIO.rowMajor(sample.intrinsics), cameraTransform: CaptureIO.rowMajor(sample.transform),
+                nearestKeyframe: preceding.map { $0 + 1 }, trackingState: photo ? nil : "normal",
+                reliableTracking: photo ? reliableTracking : nil
+            )
+            do {
+                guard let jpeg = CaptureIO.jpegData(from: sample.image, quality: photo ? 0.92 : 0.9) else {
+                    throw CocoaError(.fileWriteUnknown)
+                }
+                var files = [(folder.appendingPathComponent(line.image), jpeg)]
+                if let path = line.depth, let data = sample.depth {
+                    files.append((folder.appendingPathComponent(path), data))
+                }
+                if let path = line.confidence, let data = sample.confidence {
+                    files.append((folder.appendingPathComponent(path), data))
+                }
+                try writer.appendOnQueue(line, files: files)
+                if !photo { self.committedKeyframeTimes.append(sample.timestamp) }
+            } catch {
+                DispatchQueue.main.async {
+                    guard self.state == .recording else { return }
+                    if photo, self.photosWriter === writer {
+                        self.photoInFlight = false
+                        self.warn(String(localized: "Photo not saved. Check storage."))
+                    } else if !photo, self.framesWriter === writer {
+                        self.keyframeInFlight = false
+                        self.warn(String(localized: "Keyframe not saved. Check storage."))
+                    }
+                }
+                return
+            }
+            DispatchQueue.main.async {
+                guard self.state == .recording else { return }
+                if photo, self.photosWriter === writer {
+                    self.photoInFlight = false
+                    self.photoCount = index
+                    self.lastPhotoTransform = sample.transform
+                    self.coverage.addPhoto(cameraTransform: sample.transform, intrinsics: sample.intrinsics,
+                                           imageWidth: sample.cameraWidth, imageHeight: sample.cameraHeight,
+                                           depth: sample.depth, confidence: sample.confidence,
+                                           depthWidth: sample.depthWidth, depthHeight: sample.depthHeight,
+                                           reliableTracking: reliableTracking)
+                } else if !photo, self.framesWriter === writer {
+                    self.keyframeInFlight = false
+                    self.keyframeCount = index
+                }
+            }
         }
     }
 
@@ -465,68 +613,5 @@ final class LiDARMeshSession: NSObject, ObservableObject, ARSessionDelegate {
         case .depth: data = frame.sceneDepth.flatMap { WatchPreview.depth(from: $0.depthMap, orientation: .right) }
         }
         if let data { link.sendPreview(data) }
-    }
-
-    // MARK: - Keyframes
-
-    private struct KeyframeLine: Encodable {
-        var index: Int
-        var timestamp: Double
-        var image: String
-        var depth: String?
-        var confidence: String?
-        var imageWidth: Int
-        var imageHeight: Int
-        var depthWidth: Int?
-        var depthHeight: Int?
-        var intrinsics: [Float]
-        var cameraTransform: [Float]
-        var trackingState: String
-    }
-
-    private func saveKeyframe(_ frame: ARFrame) {
-        keyframeCount += 1
-        let index = keyframeCount
-        let name = String(format: "%06d", index)
-
-        // Copy everything out of the ARFrame here so ARKit can reuse its buffers.
-        let image = frame.capturedImage
-        let imageWidth = CVPixelBufferGetWidth(image)
-        let imageHeight = CVPixelBufferGetHeight(image)
-        let jpeg = CaptureIO.jpegData(from: image)
-        var depthBytes: Data?
-        var confidenceBytes: Data?
-        var depthSize: (Int, Int)?
-        if let depth = frame.sceneDepth {
-            depthBytes = CaptureIO.packedBytes(of: depth.depthMap, bytesPerPixel: 4)
-            depthSize = (CVPixelBufferGetWidth(depth.depthMap), CVPixelBufferGetHeight(depth.depthMap))
-            if let confidence = depth.confidenceMap {
-                confidenceBytes = CaptureIO.packedBytes(of: confidence, bytesPerPixel: 1)
-            }
-        }
-
-        let line = KeyframeLine(
-            index: index,
-            timestamp: frame.timestamp,
-            image: "keyframes/image_\(name).jpg",
-            depth: depthBytes == nil ? nil : "keyframes/depth_\(name).bin",
-            confidence: confidenceBytes == nil ? nil : "keyframes/confidence_\(name).bin",
-            imageWidth: imageWidth,
-            imageHeight: imageHeight,
-            depthWidth: depthSize?.0,
-            depthHeight: depthSize?.1,
-            intrinsics: CaptureIO.rowMajor(frame.camera.intrinsics),
-            cameraTransform: CaptureIO.rowMajor(frame.camera.transform),
-            trackingState: "normal"
-        )
-
-        let folder = self.folder
-        ioQueue.async {
-            let keyframes = folder.appendingPathComponent("keyframes")
-            try? jpeg?.write(to: keyframes.appendingPathComponent("image_\(name).jpg"))
-            try? depthBytes?.write(to: keyframes.appendingPathComponent("depth_\(name).bin"))
-            try? confidenceBytes?.write(to: keyframes.appendingPathComponent("confidence_\(name).bin"))
-        }
-        framesWriter?.append(line)
     }
 }

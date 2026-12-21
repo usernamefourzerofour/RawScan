@@ -177,13 +177,22 @@ struct ScanDetailView: View {
                 dismiss()
             }
         }
-        .onDisappear(perform: saveEdits)
+        .onDisappear { _ = saveEdits() }
         .task { await loadExportSizes() }
     }
 
-    private func saveEdits() {
-        guard !deleted, name != record.metadata.name || notes != record.metadata.notes else { return }
-        store.update(record, name: name.isEmpty ? record.metadata.name : name, notes: notes)
+    private func saveEdits() -> Bool {
+        guard !deleted else { return false }
+        let current = store.scans.first { $0.id == record.id } ?? record
+        let resolved = name.isEmpty ? record.metadata.name : name
+        guard resolved != current.metadata.name || notes != current.metadata.notes else { return true }
+        do {
+            try store.update(current, name: resolved, notes: notes)
+            return true
+        } catch {
+            errorText = String(localized: "Could not save your notes. \(error.localizedDescription)")
+            return false
+        }
     }
 
     /// "One ZIP file" and the part sizes, each with how many ZIP files it gives.
@@ -228,7 +237,7 @@ struct ScanDetailView: View {
 
     /// One ZIP, or with `partMegabytes` several ZIP parts of at most that size. `light` leaves out keyframes/.
     private func exportZip(light: Bool, partMegabytes: Int?, baseOnly: Bool = false) {
-        saveEdits()
+        guard saveEdits() else { return }
         isZipping = true
         errorText = nil
         var current = record

@@ -1,4 +1,5 @@
 import Foundation
+import Combine
 import AVFoundation
 import CoreMedia
 import CoreMotion
@@ -7,10 +8,10 @@ import CoreMotion
 /// No meshing on the phone.
 final class TrueDepthRecorder: NSObject, ObservableObject, AVCaptureDataOutputSynchronizerDelegate {
     enum State: Equatable {
-        case ready, recording, finishing, failed(String)
+        case configuring, ready, recording, finishing, failed(String)
     }
 
-    @Published private(set) var state: State = .ready
+    @Published private(set) var state: State = .configuring
     @Published private(set) var frameCount = 0
 
     let session = AVCaptureSession()
@@ -22,13 +23,13 @@ final class TrueDepthRecorder: NSObject, ObservableObject, AVCaptureDataOutputSy
     private let depthOutput = AVCaptureDepthDataOutput()
     private var synchronizer: AVCaptureDataOutputSynchronizer?
     private let captureQueue = DispatchQueue(label: "rawscan.truedepth.capture")
-    private let ioQueue = DispatchQueue(label: "rawscan.truedepth.io")
     private let motion = CMMotionManager()
 
-    // Accessed on captureQueue only.
+    // Camera callbacks and frame commits share this serial background queue. Slow storage
+    // drops late sensor callbacks instead of accumulating an unbounded queue of frame buffers.
     private var isRecording = false
-    private var savedFrames = 0
     private var lastFrameTime: Double = 0
+    private var skippedFramePairs = 0
     private var wroteCalibration = false
     private var framesWriter: JSONLinesWriter?
     private var startedAt = Date()
@@ -41,17 +42,23 @@ final class TrueDepthRecorder: NSObject, ObservableObject, AVCaptureDataOutputSy
     // MARK: - Setup
 
     func configure() {
+        guard state == .configuring else { return }
         captureQueue.async {
+            guard !self.session.isRunning else { return }
             do {
                 try self.configureSession()
                 self.session.startRunning()
+                guard self.session.isRunning else {
+                    throw SetupError(errorDescription: String(localized: "The camera could not start."))
+                }
+                if self.motion.isDeviceMotionAvailable {
+                    self.motion.deviceMotionUpdateInterval = 1.0 / 30.0
+                    self.motion.startDeviceMotionUpdates(using: .xArbitraryZVertical)
+                }
+                DispatchQueue.main.async { self.state = .ready }
             } catch {
-                DispatchQueue.main.async { self.state = .failed(error.localizedDescription) }
+                self.stopAfterFailure(error)
             }
-        }
-        if motion.isDeviceMotionAvailable {
-            motion.deviceMotionUpdateInterval = 1.0 / 30.0
-            motion.startDeviceMotionUpdates(using: .xArbitraryZVertical)
         }
     }
 
@@ -68,17 +75,17 @@ final class TrueDepthRecorder: NSObject, ObservableObject, AVCaptureDataOutputSy
         session.sessionPreset = .vga640x480
 
         let input = try AVCaptureDeviceInput(device: device)
-        guard session.canAddInput(input) else { throw SetupError(errorDescription: "Cannot add camera input.") }
+        guard session.canAddInput(input) else { throw SetupError(errorDescription: String(localized: "Cannot add camera input.")) }
         session.addInput(input)
 
         videoOutput.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
         videoOutput.alwaysDiscardsLateVideoFrames = true
-        guard session.canAddOutput(videoOutput) else { throw SetupError(errorDescription: "Cannot add video output.") }
+        guard session.canAddOutput(videoOutput) else { throw SetupError(errorDescription: String(localized: "Cannot add video output.")) }
         session.addOutput(videoOutput)
 
         depthOutput.isFilteringEnabled = false // Keep raw depth, holes included.
         depthOutput.alwaysDiscardsLateDepthData = true
-        guard session.canAddOutput(depthOutput) else { throw SetupError(errorDescription: "Cannot add depth output.") }
+        guard session.canAddOutput(depthOutput) else { throw SetupError(errorDescription: String(localized: "Cannot add depth output.")) }
         session.addOutput(depthOutput)
         depthOutput.connection(with: .depthData)?.isEnabled = true
 
@@ -105,48 +112,78 @@ final class TrueDepthRecorder: NSObject, ObservableObject, AVCaptureDataOutputSy
     // MARK: - Recording
 
     func record() {
-        let folder = self.folder
-        try? FileManager.default.createDirectory(at: folder.appendingPathComponent("frames"),
-                                                 withIntermediateDirectories: true)
-        let writer = JSONLinesWriter(url: folder.appendingPathComponent("frames.jsonl"), queue: ioQueue)
+        guard state == .ready else { return }
         state = .recording
         captureQueue.async {
-            self.framesWriter = writer
-            self.startedAt = Date()
-            self.isRecording = true
+            do {
+                guard self.session.isRunning else {
+                    throw SetupError(errorDescription: String(localized: "The camera is not running."))
+                }
+                try FileManager.default.createDirectory(at: self.folder.appendingPathComponent("frames"),
+                                                        withIntermediateDirectories: false)
+                self.framesWriter = try JSONLinesWriter(url: self.folder.appendingPathComponent("frames.jsonl"),
+                                                        queue: self.captureQueue)
+                self.startedAt = Date()
+                self.isRecording = true
+            } catch {
+                self.stopAfterFailure(error)
+            }
         }
     }
 
+    private func stopAfterFailure(_ error: Error) {
+        isRecording = false
+        try? framesWriter?.closeOnQueue()
+        framesWriter = nil
+        // Let any active synchronizer callback return before stopping the session.
+        captureQueue.async { self.stopHardware() }
+        DispatchQueue.main.async { self.state = .failed(error.localizedDescription) }
+    }
+
     func cancel() {
-        captureQueue.async { self.isRecording = false }
-        stopHardware()
+        captureQueue.async {
+            self.isRecording = false
+            try? self.framesWriter?.closeOnQueue()
+            self.framesWriter = nil
+            self.stopHardware()
+        }
     }
 
     func finish(completion: @escaping (Result<CaptureResult, Error>) -> Void) {
         state = .finishing
         captureQueue.async {
             self.isRecording = false
-            let frames = self.savedFrames
-            let startedAt = self.startedAt
-            let writer = self.framesWriter
-            self.framesWriter = nil
+            let duration = Date().timeIntervalSince(self.startedAt)
             self.stopHardware()
-            writer?.close() // Runs on captureQueue, so ioQueue.sync is safe.
-
-            let result = CaptureResult(
-                folder: self.folder,
-                mode: .trueDepth,
-                startedAt: startedAt,
-                duration: Date().timeIntervalSince(startedAt),
-                coordinateSystem: "Camera space of each frame (AVFoundation: +X right, +Y down, +Z forward in sensor orientation), meters. No world registration.",
-                files: [
-                    ScanFile(path: "calibration.json", description: "TrueDepth intrinsics, extrinsics and lens distortion."),
+            do {
+                guard let writer = self.framesWriter else { throw CocoaError(.fileWriteUnknown) }
+                self.framesWriter = nil
+                try writer.closeOnQueue()
+                guard writer.count > 0 else {
+                    throw SetupError(errorDescription: String(localized: "No synchronized colour and depth frames were saved."))
+                }
+                var files = [
                     ScanFile(path: "frames.jsonl", description: "One line per frame: file names, sizes, depth quality, phone attitude."),
                     ScanFile(path: "frames/", description: "Colour JPEGs and raw Float32 depth maps (meters)."),
-                ],
-                stats: ["frames": frames]
-            )
-            DispatchQueue.main.async { completion(.success(result)) }
+                ]
+                if self.wroteCalibration {
+                    files.append(ScanFile(path: "calibration.json", description: "TrueDepth intrinsics, extrinsics and lens distortion."))
+                }
+                var stats = ["frames": writer.count]
+                if self.skippedFramePairs > 0 { stats["skippedFramePairs"] = self.skippedFramePairs }
+                let result = CaptureResult(
+                    folder: self.folder,
+                    mode: .trueDepth,
+                    startedAt: self.startedAt,
+                    duration: duration,
+                    coordinateSystem: "Camera space of each frame (AVFoundation: +X right, +Y down, +Z forward in sensor orientation), meters. No world registration.",
+                    files: files,
+                    stats: stats
+                )
+                DispatchQueue.main.async { completion(.success(result)) }
+            } catch {
+                DispatchQueue.main.async { completion(.failure(error)) }
+            }
         }
     }
 
@@ -179,27 +216,25 @@ final class TrueDepthRecorder: NSObject, ObservableObject, AVCaptureDataOutputSy
               !syncedDepth.depthDataWasDropped, !syncedVideo.sampleBufferWasDropped,
               let colorBuffer = CMSampleBufferGetImageBuffer(syncedVideo.sampleBuffer) else { return }
         sendWatchPreview(color: colorBuffer, depth: syncedDepth.depthData)
-        guard isRecording else { return }
+        guard isRecording, let writer = framesWriter else { return }
 
         let timestamp = syncedDepth.timestamp.seconds
-        guard timestamp - lastFrameTime >= frameInterval else { return }
+        guard timestamp.isFinite, timestamp - lastFrameTime >= frameInterval else { return }
         lastFrameTime = timestamp
 
         var depthData = syncedDepth.depthData
         if depthData.depthDataType != kCVPixelFormatType_DepthFloat32 {
             depthData = depthData.converting(toDepthDataType: kCVPixelFormatType_DepthFloat32)
         }
-        if !wroteCalibration, let calibration = depthData.cameraCalibrationData {
-            wroteCalibration = true
-            writeCalibration(calibration)
-        }
-
-        savedFrames += 1
-        let index = savedFrames
+        let index = writer.count + 1
         let name = String(format: "%06d", index)
         let depthMap = depthData.depthDataMap
         let depthBytes = CaptureIO.packedBytes(of: depthMap, bytesPerPixel: 4)
-        let jpeg = CaptureIO.jpegData(from: colorBuffer)
+        guard depthBytes.count == CVPixelBufferGetWidth(depthMap) * CVPixelBufferGetHeight(depthMap) * 4,
+              !depthBytes.isEmpty, let jpeg = CaptureIO.jpegData(from: colorBuffer), !jpeg.isEmpty else {
+            skippedFramePairs += 1
+            return
+        }
 
         var attitude: [Double]?
         var gravity: [Double]?
@@ -224,13 +259,19 @@ final class TrueDepthRecorder: NSObject, ObservableObject, AVCaptureDataOutputSy
             gravity: gravity
         )
 
-        let frames = folder.appendingPathComponent("frames")
-        ioQueue.async {
-            try? jpeg?.write(to: frames.appendingPathComponent("color_\(name).jpg"))
-            try? depthBytes.write(to: frames.appendingPathComponent("depth_\(name).bin"))
+        do {
+            if !wroteCalibration, let calibration = depthData.cameraCalibrationData {
+                try writeCalibration(calibration)
+                wroteCalibration = true
+            }
+            try writer.appendOnQueue(line, files: [
+                (folder.appendingPathComponent(line.color), jpeg),
+                (folder.appendingPathComponent(line.depth), depthBytes)
+            ])
+            DispatchQueue.main.async { self.frameCount = index }
+        } catch {
+            stopAfterFailure(error)
         }
-        framesWriter?.append(line)
-        DispatchQueue.main.async { self.frameCount = index }
     }
 
     /// A small preview for the Apple Watch live viewer; never saved. The front camera's images are shown
@@ -260,7 +301,7 @@ final class TrueDepthRecorder: NSObject, ObservableObject, AVCaptureDataOutputSy
         var inverseLensDistortionLookupTable: [Float]
     }
 
-    private func writeCalibration(_ calibration: AVCameraCalibrationData) {
+    private func writeCalibration(_ calibration: AVCameraCalibrationData) throws {
         func floats(_ data: Data?) -> [Float] {
             guard let data else { return [] }
             return data.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
@@ -278,8 +319,6 @@ final class TrueDepthRecorder: NSObject, ObservableObject, AVCaptureDataOutputSy
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         let url = folder.appendingPathComponent("calibration.json")
-        if let data = try? encoder.encode(file) {
-            ioQueue.async { try? data.write(to: url) }
-        }
+        try encoder.encode(file).write(to: url, options: .atomic)
     }
 }

@@ -50,8 +50,12 @@ final class RoomPlanController: NSObject, ObservableObject, RoomCaptureViewDeleg
     // MARK: - RoomCaptureViewDelegate
 
     func captureView(shouldPresent roomDataForProcessing: CapturedRoomData, error: Error?) -> Bool {
+        if let error {
+            state = .failed(error.localizedDescription)
+            return false
+        }
         if let data = try? Self.encoder.encode(roomDataForProcessing) {
-            savedRawData = (try? data.write(to: folder.appendingPathComponent("roomData.json"))) != nil
+            savedRawData = (try? data.write(to: folder.appendingPathComponent("roomData.json"), options: .atomic)) != nil
         }
         return true
     }
@@ -79,7 +83,7 @@ final class RoomPlanController: NSObject, ObservableObject, RoomCaptureViewDeleg
         }
         try room.export(to: folder.appendingPathComponent("room.usdz"), exportOptions: .parametric)
         let json = try Self.encoder.encode(room)
-        try json.write(to: folder.appendingPathComponent("room.json"))
+        try json.write(to: folder.appendingPathComponent("room.json"), options: .atomic)
 
         var files = [
             ScanFile(path: "room.usdz", description: "Parametric RoomPlan model (walls, doors, windows, openings, objects)."),

@@ -17,9 +17,9 @@ enum Theme {
     static let secondary = Color(red: 0x8B / 255, green: 0x94 / 255, blue: 0x9E / 255)
     /// The recording dot.
     static let recording = Color(red: 1, green: 0x5F / 255, blue: 0x56 / 255)
-    /// The live LiDAR mesh where no photo covers it yet. Only for the mesh in the camera view, the
-    /// complement of the lime accent so it stands out on any wall; never for buttons, text or lists.
+    /// LiDAR mesh and legend. Lime is reserved for coverage confirmed from two angles.
     static let uncovered = Color(red: 0xF0 / 255, green: 0x48 / 255, blue: 0xC8 / 255)
+    static let uncertain = Color(red: 0xFF / 255, green: 0xBA / 255, blue: 0x32 / 255)
 
     /// Monospaced text for numbers, sizes and small caps labels.
     static func mono(_ size: CGFloat, weight: Font.Weight = .medium) -> Font {

@@ -38,7 +38,8 @@ struct LiDARCaptureScreen: View {
             }
 
             VStack {
-                CaptureTopBar(title: ScanMode.lidarMesh.title, showCancel: session.state != .exporting,
+                CaptureTopBar(title: ScanMode.lidarMesh.title,
+                              showCancel: session.state == .ready || session.state == .recording,
                               recordingSince: session.state == .recording ? recordStart : nil) {
                     torch.setOn(false)
                     session.cancel()
@@ -46,7 +47,9 @@ struct LiDARCaptureScreen: View {
                 } trailing: {
                     TorchButton(torch: torch)
                 }
-                if !session.trackingText.isEmpty {
+                if session.state == .recording && !session.saveWarning.isEmpty {
+                    StatusPill(text: session.saveWarning)
+                } else if !session.trackingText.isEmpty {
                     StatusPill(text: session.trackingText)
                 }
                 Spacer()
@@ -68,12 +71,12 @@ struct LiDARCaptureScreen: View {
                             StatValue(label: "Photos", value: saveKeyframes ? "\(session.photoCount)" : "–")
                         }
                         if saveKeyframes {
-                            (photoRate == .manual
-                                ? Text("Tap the camera for a sharp photo.")
-                                : Text("Lime on the mesh is already in a photo."))
-                                .font(.footnote)
-                                .foregroundStyle(.white.opacity(0.8))
-                                .multilineTextAlignment(.center)
+                            PhotoCoverageLegend()
+                            if photoRate == .manual {
+                                Text("Tap the camera at each new angle.")
+                                    .font(.footnote)
+                                    .multilineTextAlignment(.center)
+                            }
                         }
                         ZStack {
                             RecordButton(isRecording: true) { stopRecording() }
@@ -86,7 +89,7 @@ struct LiDARCaptureScreen: View {
                                     }
                                     .buttonStyle(RoundIconButtonStyle(isOn: false))
                                     .scaleEffect(1.2)
-                                    .accessibilityLabel(Text("Take a sharp photo"))
+                                    .accessibilityLabel(Text("Take a photo"))
                                 }
                                 .padding(.trailing, 12)
                             }
@@ -249,7 +252,10 @@ struct LiDARSettingsSheet: View {
                 } header: {
                     Text("Photo settings")
                 } footer: {
-                    Text(photoFooter)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(photoFooter)
+                        Text("Magenta means no photo yet. For amber areas, move sideways and aim at the same spot. Lime means the depth matches from at least two angles.")
+                    }
                 }
             }
         }
@@ -262,17 +268,52 @@ struct LiDARSettingsSheet: View {
     }
 }
 
-/// Viewfinder guide for automatic photos: lime corner brackets while the phone moves slowly enough for a sharp
-/// photo, red with "Slow down" while it moves too fast.
+/// Visible only while recording photos. The symbols remain distinct without colour.
+private struct PhotoCoverageLegend: View {
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 14) { entries }
+                .fixedSize(horizontal: true, vertical: false)
+            VStack(alignment: .leading, spacing: 5) { entries }
+        }
+        .font(.caption.weight(.semibold))
+        .foregroundStyle(Theme.text)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(Theme.background.opacity(0.9), in: RoundedRectangle(cornerRadius: 12))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(Text("Mesh photo coverage"))
+    }
+
+    @ViewBuilder private var entries: some View {
+        entry("No photo", symbol: "circle", color: Theme.uncovered)
+            .accessibilityLabel(Text("Magenta. No photo yet."))
+        entry("Revisit", symbol: "circle.lefthalf.filled", color: Theme.uncertain)
+            .accessibilityLabel(Text("Amber. Move sideways and photograph the same spot again."))
+        entry("2+ angles", symbol: "checkmark.circle.fill", color: Theme.accent)
+            .accessibilityLabel(Text("Lime. Depth matches from at least two angles."))
+    }
+
+    private func entry(_ title: LocalizedStringKey, symbol: String, color: Color) -> some View {
+        HStack(spacing: 5) {
+            Image(systemName: symbol).foregroundStyle(color)
+            Text(title)
+        }
+        .accessibilityElement(children: .ignore)
+    }
+}
+
+/// Motion guidance is separate from mesh coverage. A steady phone alone cannot confirm a photo.
 struct PhotoGuideView: View {
     let tooFast: Bool
 
     var body: some View {
-        let color = tooFast ? Theme.recording : Theme.accent
+        let color = tooFast ? Theme.recording : Theme.text
         VStack(spacing: 10) {
             ViewfinderBrackets()
                 .stroke(color, style: StrokeStyle(lineWidth: 3, lineCap: .round))
                 .frame(width: 150, height: 150)
+                .shadow(color: .black.opacity(0.55), radius: 2, y: 1)
             (tooFast ? Text("Slow down") : Text("Steady"))
                 .font(Theme.mono(13, weight: .semibold))
                 .foregroundStyle(tooFast ? Theme.text : Theme.background)
@@ -332,7 +373,8 @@ struct RoomPlanCaptureScreen: View {
                 .ignoresSafeArea()
 
             VStack {
-                CaptureTopBar(title: ScanMode.roomPlan.title, showCancel: true) {
+                CaptureTopBar(title: ScanMode.roomPlan.title,
+                              showCancel: [RoomPlanController.State.ready, .scanning, .done].contains(controller.state)) {
                     torch.setOn(false)
                     controller.cancel()
                     onCancel()
@@ -395,6 +437,7 @@ struct TrueDepthCaptureScreen: View {
     @State private var lampIsOn = false
     @State private var lampWasUsed = false
     @State private var savedBrightness: CGFloat?
+    @State private var savedIdleTimerDisabled = false
     @State private var recordStart: Date?
 
     init(folder: URL, onFinish: @escaping (CaptureResult) -> Void, onCancel: @escaping () -> Void,
@@ -415,7 +458,8 @@ struct TrueDepthCaptureScreen: View {
             }
 
             VStack {
-                CaptureTopBar(title: ScanMode.trueDepth.title, showCancel: recorder.state != .finishing,
+                CaptureTopBar(title: ScanMode.trueDepth.title,
+                              showCancel: [TrueDepthRecorder.State.configuring, .ready, .recording].contains(recorder.state),
                               recordingSince: recorder.state == .recording ? recordStart : nil) {
                     stopTimer()
                     setLamp(false)
@@ -445,6 +489,8 @@ struct TrueDepthCaptureScreen: View {
 
                 VStack(spacing: 12) {
                     switch recorder.state {
+                    case .configuring:
+                        ProgressView("Starting camera…").tint(Theme.accent)
                     case .ready:
                         Text("Screen toward the object, 20–50 cm away. Turn it slowly.")
                             .font(.footnote)
@@ -470,10 +516,10 @@ struct TrueDepthCaptureScreen: View {
             }
         }
         .onAppear {
-            recorder.configure()
+            if recorder.state == .configuring { recorder.configure() }
             WatchLink.shared.onCommand = { command in
                 switch command {
-                case .record: if recorder.state == .ready && countdown == nil { startCountdown() }
+                case .record: startCountdown()
                 case .stop: finish()
                 default: break
                 }
@@ -481,6 +527,12 @@ struct TrueDepthCaptureScreen: View {
             WatchLink.shared.send(state: watchState)
         }
         .onChange(of: watchState) { WatchLink.shared.send(state: watchState) }
+        .onChange(of: recorder.state) { _, state in
+            if case .failed = state {
+                stopTimer()
+                setLamp(false)
+            }
+        }
         .onDisappear {
             stopTimer()
             setLamp(false)
@@ -492,6 +544,10 @@ struct TrueDepthCaptureScreen: View {
     private var watchState: WatchState {
         var state = WatchState(title: ScanMode.trueDepth.title)
         switch recorder.state {
+        case .configuring:
+            // Existing watch clients use this phase for a progress indicator without controls.
+            state.phase = .saving
+            state.detail = String(localized: "Starting camera…")
         case .ready:
             if let countdown {
                 state.phase = .countdown
@@ -516,27 +572,32 @@ struct TrueDepthCaptureScreen: View {
     private func setLamp(_ on: Bool) {
         guard on != lampIsOn else { return }
         lampIsOn = on
-        UIApplication.shared.isIdleTimerDisabled = on
         let screen = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.screen }.first
         if on {
             lampWasUsed = true
+            savedIdleTimerDisabled = UIApplication.shared.isIdleTimerDisabled
+            UIApplication.shared.isIdleTimerDisabled = true
             savedBrightness = screen?.brightness
             screen?.brightness = 1
-        } else if let savedBrightness {
-            screen?.brightness = savedBrightness
-            self.savedBrightness = nil
+        } else {
+            UIApplication.shared.isIdleTimerDisabled = savedIdleTimerDisabled
+            if let savedBrightness { screen?.brightness = savedBrightness }
+            savedBrightness = nil
         }
     }
 
     private func startCountdown() {
+        guard recorder.state == .ready, countdown == nil else { return }
         countdown = 3
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in
-            guard let value = countdown else { return }
+            guard recorder.state == .ready, let value = countdown else {
+                stopTimer()
+                return
+            }
             if value > 1 {
                 countdown = value - 1
                 AudioServicesPlaySystemSound(1103) // tick
             } else {
-                countdown = nil
                 stopTimer()
                 startRecording()
             }
@@ -575,6 +636,7 @@ struct TrueDepthCaptureScreen: View {
     private func stopTimer() {
         timer?.invalidate()
         timer = nil
+        countdown = nil
     }
 }
 

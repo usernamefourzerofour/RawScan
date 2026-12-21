@@ -23,16 +23,38 @@ enum MeshExporter {
         }
     }
 
-    static func writeOBJ(anchors: [ARMeshAnchor], to url: URL) throws -> Stats {
-        FileManager.default.createFile(atPath: url.path, contents: nil)
-        let handle = try FileHandle(forWritingTo: url)
-        defer { try? handle.close() }
+    private struct EmptyMesh: LocalizedError {
+        var errorDescription: String? {
+            String(localized: "No mesh triangles were captured. Move slowly and wait for the mesh to appear before stopping.")
+        }
+    }
 
+    static func writeOBJ(anchors: [ARMeshAnchor], to url: URL) throws -> Stats {
+        guard anchors.contains(where: { $0.geometry.faces.count > 0 }) else { throw EmptyMesh() }
+        // Only publish mesh.obj once all writes have succeeded. Leave interrupted data
+        // clearly marked as partial in the recovery folder alongside any saved images.
+        let partial = url.appendingPathExtension("partial")
+        try Data().write(to: partial, options: .withoutOverwriting)
+        let handle = try FileHandle(forWritingTo: partial)
+        let stats: Stats
+        do {
+            stats = try write(anchors: anchors, to: handle)
+            try handle.synchronize()
+            try handle.close()
+        } catch {
+            try? handle.close()
+            throw error
+        }
+        try FileManager.default.moveItem(at: partial, to: url)
+        return stats
+    }
+
+    private static func write(anchors: [ARMeshAnchor], to handle: FileHandle) throws -> Stats {
         var text = ""
         text.reserveCapacity(2 << 20)
-        func flushIfNeeded(force: Bool = false) {
+        func flushIfNeeded(force: Bool = false) throws {
             if force || text.utf8.count > (1 << 20) {
-                handle.write(Data(text.utf8))
+                try handle.write(contentsOf: Data(text.utf8))
                 text.removeAll(keepingCapacity: true)
             }
         }
@@ -43,6 +65,11 @@ enum MeshExporter {
 
         for anchor in anchors {
             let geometry = anchor.geometry
+            guard geometry.vertices.count == geometry.normals.count,
+                  geometry.faces.indexCountPerPrimitive == 3,
+                  geometry.faces.bytesPerIndex == 2 || geometry.faces.bytesPerIndex == 4 else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
             let transform = anchor.transform
             let vertexBase = stats.vertices // OBJ indices are global and 1-based.
 
@@ -56,7 +83,7 @@ enum MeshExporter {
                 let p = vertexPointer.advanced(by: i * vertices.stride).assumingMemoryBound(to: Float.self)
                 let world = transform * SIMD4<Float>(p[0], p[1], p[2], 1)
                 text += "v \(world.x) \(world.y) \(world.z)\n"
-                flushIfNeeded()
+                try flushIfNeeded()
             }
 
             // Normals (one per vertex), rotated into world space.
@@ -66,7 +93,7 @@ enum MeshExporter {
                 let n = normalPointer.advanced(by: i * normals.stride).assumingMemoryBound(to: Float.self)
                 let world = transform * SIMD4<Float>(n[0], n[1], n[2], 0)
                 text += "vn \(world.x) \(world.y) \(world.z)\n"
-                flushIfNeeded()
+                try flushIfNeeded()
             }
 
             // Faces, grouped by classification.
@@ -85,6 +112,7 @@ enum MeshExporter {
 
             var facesByClass: [UInt8: [Int]] = [:]
             if let classification = geometry.classification {
+                guard classification.count >= faces.count else { throw CocoaError(.fileReadCorruptFile) }
                 let classPointer = classification.buffer.contents().advanced(by: classification.offset)
                 for face in 0..<faces.count {
                     let value = classPointer.advanced(by: face * classification.stride)
@@ -100,11 +128,13 @@ enum MeshExporter {
                 for face in faceList {
                     var line = "f"
                     for corner in 0..<perFace {
-                        let i = vertexBase + index(face, corner) + 1
+                        let local = index(face, corner)
+                        guard local < vertices.count else { throw CocoaError(.fileReadCorruptFile) }
+                        let i = vertexBase + local + 1
                         line += " \(i)//\(i)"
                     }
                     text += line + "\n"
-                    flushIfNeeded()
+                    try flushIfNeeded()
                 }
             }
 
@@ -112,7 +142,7 @@ enum MeshExporter {
             stats.faces += faces.count
         }
 
-        flushIfNeeded(force: true)
+        try flushIfNeeded(force: true)
         return stats
     }
 }

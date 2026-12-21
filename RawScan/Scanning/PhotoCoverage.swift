@@ -4,40 +4,22 @@ import RealityKit
 import SwiftUI
 import simd
 
-/// Draws the live LiDAR mesh as a magenta net, and the parts seen by at least one full-resolution photo as a lime
-/// net with a light lime fill, so the user can see where photos are still missing. Replaces RealityKit's
-/// distance-coloured debug mesh. Display only: nothing is saved and the mesh itself is not changed.
-///
-/// A triangle counts as photographed when its center projects inside a photo, faces that camera, is at most
-/// `maxDistance` away and is not hidden behind something nearer in the photo's depth map.
-/// Call everything from the main queue; the projection runs on a background queue.
+/// Live guidance for saved photos. The display is an estimate, never a texture or an export mask.
+/// ARKit delegates call on main. Projection and descriptor construction run on the serial queue.
 final class PhotoCoverage {
-    private struct Photo {
-        let worldToCamera: simd_float4x4
-        let position: SIMD3<Float>
-        let fx, fy, cx, cy: Float
-        let width, height: Float
-        /// Depth in meters along the camera axis, row by row; empty if the photo had no depth.
-        let depth: [Float]
-        let depthWidth: Int
-        let depthHeight: Int
-    }
-
     private struct AnchorState {
         var anchor: ARMeshAnchor
         var changed = true
-        var covered: [Bool] = []
+        var evidence: [CoverageEvidence] = []
         var testedPhotos = 0
-        var shownCount = -1
     }
 
-    private let maxDistance: Float = 5
     /// Lifts the overlay off the mesh along the normal so it does not flicker against the mesh lines (meters).
     private let lift: Float = 0.004
 
     private let queue = DispatchQueue(label: "rawscan.coverage", qos: .userInitiated)
     // Owned by `queue`.
-    private var photos: [Photo] = []
+    private var photos: [CoveragePhoto] = []
     private var anchors: [UUID: AnchorState] = [:]
     private var generation = 0
     // Owned by the main queue.
@@ -45,7 +27,8 @@ final class PhotoCoverage {
     private var mainGeneration = 0
     private let root = AnchorEntity(world: matrix_identity_float4x4)
     private var entities: [UUID: ModelEntity] = [:]
-    /// Per-face material indices in the descriptors: 0 magenta net, 1 lime net, 2 lime fill.
+    private var activeIDs = Set<UUID>()
+    /// Slots 0–2 match CoverageEvidence.Level. Slot 3 adds a translucent fill to confirmed faces.
     private let materials: [UnlitMaterial] = {
         let lime = UIColor(Theme.accent)
         let magenta = UIColor(Theme.uncovered)
@@ -61,6 +44,7 @@ final class PhotoCoverage {
         let netOpacity: Float
         if #available(iOS 18.0, *) { netOpacity = 1 } else { netOpacity = 0.25 }
         return [make(magenta, opacity: 0.6 * netOpacity, lines: true),
+                make(UIColor(Theme.uncertain), opacity: 0.9 * netOpacity, lines: true),
                 make(lime, opacity: 0.95 * netOpacity, lines: true),
                 make(lime, opacity: 0.22, lines: false)]
     }()
@@ -74,6 +58,7 @@ final class PhotoCoverage {
         mainGeneration += 1
         for entity in entities.values { entity.removeFromParent() }
         entities.removeAll()
+        activeIDs.removeAll()
         queue.async {
             self.generation += 1
             self.photos.removeAll()
@@ -82,34 +67,19 @@ final class PhotoCoverage {
     }
 
     func addPhoto(cameraTransform: simd_float4x4, intrinsics: simd_float3x3, imageWidth: Int, imageHeight: Int,
-                  depth: Data?, depthWidth: Int, depthHeight: Int) {
+                  depth: Data?, confidence: Data?, depthWidth: Int, depthHeight: Int, reliableTracking: Bool) {
         queue.async {
-            // Every second depth pixel is enough for the occlusion test and keeps memory small.
-            var samples: [Float] = []
-            var width = 0
-            var height = 0
-            if let depth, depthWidth > 1, depthHeight > 1, depth.count >= depthWidth * depthHeight * 4 {
-                width = depthWidth / 2
-                height = depthHeight / 2
-                samples.reserveCapacity(width * height)
-                depth.withUnsafeBytes { raw in
-                    let values = raw.bindMemory(to: Float.self)
-                    for y in 0..<height {
-                        for x in 0..<width { samples.append(values[(y * 2) * depthWidth + x * 2]) }
-                    }
-                }
-            }
-            self.photos.append(Photo(
-                worldToCamera: cameraTransform.inverse,
-                position: SIMD3(cameraTransform.columns.3.x, cameraTransform.columns.3.y, cameraTransform.columns.3.z),
-                fx: intrinsics[0][0], fy: intrinsics[1][1], cx: intrinsics[2][0], cy: intrinsics[2][1],
-                width: Float(imageWidth), height: Float(imageHeight),
-                depth: samples, depthWidth: width, depthHeight: height))
+            let photo = CoveragePhoto(cameraTransform: cameraTransform, intrinsics: intrinsics,
+                                      imageWidth: imageWidth, imageHeight: imageHeight, depth: depth,
+                                      confidence: confidence, depthWidth: depthWidth, depthHeight: depthHeight,
+                                      reliableTracking: reliableTracking)
+            self.photos.append(photo)
         }
     }
 
     func update(_ meshAnchors: [ARMeshAnchor]) {
         guard !meshAnchors.isEmpty else { return }
+        for anchor in meshAnchors { activeIDs.insert(anchor.identifier) }
         queue.async {
             for anchor in meshAnchors {
                 var state = self.anchors[anchor.identifier] ?? AnchorState(anchor: anchor)
@@ -122,7 +92,10 @@ final class PhotoCoverage {
 
     func remove(_ ids: [UUID]) {
         guard !ids.isEmpty else { return }
-        for id in ids { entities.removeValue(forKey: id)?.removeFromParent() }
+        for id in ids {
+            activeIDs.remove(id)
+            entities.removeValue(forKey: id)?.removeFromParent()
+        }
         queue.async {
             for id in ids { self.anchors.removeValue(forKey: id) }
         }
@@ -149,70 +122,56 @@ final class PhotoCoverage {
     private func computeChanges() -> [(UUID, MeshDescriptor?)] {
         var changes: [(UUID, MeshDescriptor?)] = []
         for id in Array(anchors.keys) {
-            guard var state = anchors[id] else { continue }
-            if !state.changed && state.testedPhotos == photos.count { continue }
-            let needsRedraw = state.changed
+            guard anchors[id]?.changed == true || anchors[id]?.testedPhotos != photos.count,
+                  var state = anchors.removeValue(forKey: id) else { continue }
+            defer { anchors[id] = state }
+            var needsRedraw = state.changed
 
             let geometry = state.anchor.geometry
             let positions = Self.worldVectors(geometry.vertices, transform: state.anchor.transform, w: 1)
             let normals = Self.worldVectors(geometry.normals, transform: state.anchor.transform, w: 0)
             let faces = geometry.faces
             let faceCount = faces.count
-            guard faces.indexCountPerPrimitive == 3, positions.count == normals.count else { continue }
+            guard faces.indexCountPerPrimitive == 3, positions.count == normals.count,
+                  faces.bytesPerIndex == 2 || faces.bytesPerIndex == 4 else {
+                changes.append((id, nil))
+                continue
+            }
 
             let firstPhoto: Int
-            if state.changed || state.covered.count != faceCount {
-                state.covered = Array(repeating: false, count: faceCount)
+            if state.changed || state.evidence.count != faceCount {
+                needsRedraw = true
+                state.evidence = Array(repeating: CoverageEvidence(), count: faceCount)
                 firstPhoto = 0
             } else {
                 firstPhoto = state.testedPhotos
             }
             let indices = Self.faceIndices(faces)
-            for face in 0..<faceCount where !state.covered[face] {
+            for face in 0..<faceCount where state.evidence[face].level != .confirmed {
                 let a = indices[face * 3], b = indices[face * 3 + 1], c = indices[face * 3 + 2]
                 guard a < positions.count, b < positions.count, c < positions.count else { continue }
                 let center = (positions[a] + positions[b] + positions[c]) / 3
                 let normal = simd_normalize(normals[a] + normals[b] + normals[c])
-                for photo in photos[firstPhoto...] where sees(photo, center: center, normal: normal) {
-                    state.covered[face] = true
-                    break
+                let previous = state.evidence[face].level
+                for photo in photos[firstPhoto...] {
+                    let view = photo.view(center: center, normal: normal, a: positions[a],
+                                          b: positions[b], c: positions[c])
+                    state.evidence[face].record(view)
+                    if state.evidence[face].level == .confirmed { break }
                 }
+                if previous != state.evidence[face].level { needsRedraw = true }
             }
             state.changed = false
             state.testedPhotos = photos.count
-
-            let coveredCount = state.covered.reduce(0) { $0 + ($1 ? 1 : 0) }
-            if needsRedraw || coveredCount != state.shownCount {
-                state.shownCount = coveredCount
-                changes.append((id, faceCount == 0 ? nil : descriptor(state.covered, indices: indices,
+            if needsRedraw {
+                changes.append((id, faceCount == 0 ? nil : descriptor(state.evidence, indices: indices,
                                                                       positions: positions, normals: normals)))
             }
-            anchors[id] = state
         }
         return changes
     }
 
-    private func sees(_ photo: Photo, center: SIMD3<Float>, normal: SIMD3<Float>) -> Bool {
-        let toCamera = photo.position - center
-        let distance = simd_length(toCamera)
-        guard distance > 0.05, distance < maxDistance, simd_dot(normal, toCamera / distance) > 0.15 else { return false }
-        // ARKit camera space: x right, y up, looking down -z. Image: x right, y down.
-        let p = photo.worldToCamera * SIMD4<Float>(center, 1)
-        let z = -p.z
-        guard z > 0.05 else { return false }
-        let u = photo.fx * p.x / z + photo.cx
-        let v = -photo.fy * p.y / z + photo.cy
-        guard u >= 0, u < photo.width, v >= 0, v < photo.height else { return false }
-        if !photo.depth.isEmpty {
-            let x = min(photo.depthWidth - 1, Int(u / photo.width * Float(photo.depthWidth)))
-            let y = min(photo.depthHeight - 1, Int(v / photo.height * Float(photo.depthHeight)))
-            let depth = photo.depth[y * photo.depthWidth + x]
-            if depth > 0, z > depth + max(0.05, depth * 0.05) { return false }
-        }
-        return true
-    }
-
-    private func descriptor(_ covered: [Bool], indices: [Int], positions: [SIMD3<Float>],
+    private func descriptor(_ evidence: [CoverageEvidence], indices: [Int], positions: [SIMD3<Float>],
                             normals: [SIMD3<Float>]) -> MeshDescriptor {
         var points: [SIMD3<Float>] = []
         var triangles: [UInt32] = []
@@ -226,11 +185,12 @@ final class PhotoCoverage {
             }
             faceMaterials.append(material)
         }
-        for face in covered.indices {
+        for face in evidence.indices {
             let a = indices[face * 3], b = indices[face * 3 + 1], c = indices[face * 3 + 2]
             guard a < positions.count, b < positions.count, c < positions.count else { continue }
-            addFace(face, material: covered[face] ? 1 : 0)
-            if covered[face] { addFace(face, material: 2) }
+            let level = evidence[face].level
+            addFace(face, material: level.rawValue)
+            if level == .confirmed { addFace(face, material: 3) }
         }
         var descriptor = MeshDescriptor(name: "mesh")
         descriptor.positions = MeshBuffers.Positions(points)
@@ -271,7 +231,7 @@ final class PhotoCoverage {
     // MARK: - Main
 
     private func apply(_ changes: [(UUID, MeshDescriptor?)]) {
-        for (id, descriptor) in changes {
+        for (id, descriptor) in changes where activeIDs.contains(id) {
             guard let descriptor, let mesh = try? MeshResource.generate(from: [descriptor]) else {
                 entities.removeValue(forKey: id)?.removeFromParent()
                 continue

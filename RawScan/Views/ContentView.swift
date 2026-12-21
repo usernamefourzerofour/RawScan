@@ -175,6 +175,7 @@ struct CaptureContainer: View {
     @Environment(\.dismiss) private var dismiss
     @State private var folder: URL?
     @State private var errorText: String?
+    @State private var pendingSave: CaptureResult?
 
     var body: some View {
         Group {
@@ -186,8 +187,19 @@ struct CaptureContainer: View {
                     Text(errorText)
                         .multilineTextAlignment(.center)
                         .foregroundStyle(Theme.text)
-                    Button("Close") { cancel() }
-                        .buttonStyle(AccentButtonStyle())
+                    if let folder {
+                        Text("Any files already saved will stay in Files › On My iPhone › RawScan › Scans › \(folder.lastPathComponent). The scan may be incomplete.")
+                            .font(.footnote)
+                            .multilineTextAlignment(.center)
+                            .foregroundStyle(Theme.secondary)
+                    }
+                    if let pendingSave {
+                        Button("Retry saving") { finish(pendingSave) }
+                            .buttonStyle(AccentButtonStyle())
+                    }
+                    // Closing an error must not discard the capture.
+                    Button("Close") { dismiss() }
+                        .foregroundStyle(Theme.accent)
                 }
                 .padding()
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -222,6 +234,8 @@ struct CaptureContainer: View {
             try store.finish(result)
             dismiss()
         } catch {
+            // Only the metadata and README need to be written again.
+            pendingSave = result
             errorText = error.localizedDescription
         }
     }

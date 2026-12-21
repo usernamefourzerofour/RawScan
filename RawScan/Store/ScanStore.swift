@@ -7,12 +7,12 @@ final class ScanStore: ObservableObject {
 
     let root: URL
 
-    private let encoder: JSONEncoder = {
+    private static func makeEncoder() -> JSONEncoder {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         encoder.dateEncodingStrategy = .iso8601
         return encoder
-    }()
+    }
 
     private let decoder: JSONDecoder = {
         let decoder = JSONDecoder()
@@ -34,11 +34,7 @@ final class ScanStore: ObservableObject {
         let records: [ScanRecord] = folders.compactMap { folder in
             let url = folder.appendingPathComponent("scan.json")
             guard let data = try? Data(contentsOf: url),
-                  var metadata = try? decoder.decode(ScanMetadata.self, from: data) else { return nil }
-            if let short = Self.shortName(forOldDefault: metadata) {
-                metadata.name = short
-                try? write(metadata, to: folder)
-            }
+                  let metadata = try? decoder.decode(ScanMetadata.self, from: data) else { return nil }
             return ScanRecord(metadata: metadata, folder: folder)
         }
         scans = records.sorted { $0.metadata.createdAt > $1.metadata.createdAt }
@@ -52,14 +48,6 @@ final class ScanStore: ObservableObject {
         return "\(mode.shortTitle) \(formatter.string(from: date))"
     }
 
-    /// Builds before 7 named scans like "TrueDepth object 12 Dec 2026 at 10:57". Returns the short name for
-    /// such an unchanged old default name, or nil for any other name (including names the user typed).
-    static func shortName(forOldDefault metadata: ScanMetadata) -> String? {
-        let year = String(Calendar.current.component(.year, from: metadata.createdAt))
-        guard metadata.name.hasPrefix(metadata.mode.title + " "), metadata.name.contains(year) else { return nil }
-        return defaultName(mode: metadata.mode, date: metadata.createdAt)
-    }
-
     // MARK: - Writing
 
     /// Creates an empty folder for a new capture.
@@ -68,8 +56,16 @@ final class ScanStore: ObservableObject {
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyyMMdd-HHmmss"
         let name = "\(formatter.string(from: date))-\(mode.rawValue)"
-        let folder = root.appendingPathComponent(name, isDirectory: true)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let fm = FileManager.default
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        var folder = root.appendingPathComponent(name, isDirectory: true)
+        do {
+            try fm.createDirectory(at: folder, withIntermediateDirectories: false)
+        } catch let error as CocoaError where error.code == .fileWriteFileExists {
+            // A second capture in this second must never reuse or discard the first one.
+            folder = root.appendingPathComponent(name + "-" + UUID().uuidString, isDirectory: true)
+            try fm.createDirectory(at: folder, withIntermediateDirectories: false)
+        }
         return folder
     }
 
@@ -99,18 +95,18 @@ final class ScanStore: ObservableObject {
             files: files,
             stats: result.stats
         )
-        try write(metadata, to: result.folder)
         try ScanReadme.text(for: result.mode)
             .write(to: result.folder.appendingPathComponent("README.txt"), atomically: true, encoding: .utf8)
+        try write(metadata, to: result.folder)
         reload()
         return ScanRecord(metadata: metadata, folder: result.folder)
     }
 
-    func update(_ record: ScanRecord, name: String, notes: String) {
+    func update(_ record: ScanRecord, name: String, notes: String) throws {
         var metadata = record.metadata
         metadata.name = name
         metadata.notes = notes
-        try? write(metadata, to: record.folder)
+        try write(metadata, to: record.folder)
         reload()
     }
 
@@ -125,7 +121,7 @@ final class ScanStore: ObservableObject {
     }
 
     private func write(_ metadata: ScanMetadata, to folder: URL) throws {
-        let data = try encoder.encode(metadata)
+        let data = try Self.makeEncoder().encode(metadata)
         try data.write(to: folder.appendingPathComponent("scan.json"), options: .atomic)
     }
 
@@ -152,6 +148,10 @@ final class ScanStore: ObservableObject {
         var files: [ExportFile] = []
         for path in try fileManager.subpathsOfDirectory(atPath: folder.path) {
             if light && (path == "keyframes" || path.hasPrefix("keyframes/")) { continue }
+            // Ignore Finder metadata and any old export-only files copied back through Files.
+            if path.split(separator: "/").contains(where: { $0.hasPrefix(".") }) ||
+                path.hasPrefix("export/") || path.hasPrefix("base/") ||
+                ["base.jsonl", "LIGHT_EXPORT.txt", "PARTS.txt"].contains(path) { continue }
             let attributes = try fileManager.attributesOfItem(atPath: folder.appendingPathComponent(path).path)
             guard attributes[.type] as? FileAttributeType == .typeRegular else { continue }
             files.append(ExportFile(path: path, size: (attributes[.size] as? NSNumber)?.intValue ?? 0))
@@ -210,13 +210,16 @@ final class ScanStore: ObservableObject {
     /// lists travel with each group of originals, so they can be located if part 1 is lost.
     static func exportParts(_ files: [ExportFile], lidar: Bool, maxBytes: Int) -> [[ExportFile]] {
         let estimatedBytes = files.reduce(4_000) { $0 + $1.size + 200 }
-        guard lidar, estimatedBytes > maxBytes, files.contains(where: { $0.path.contains("/") })
+        guard estimatedBytes > maxBytes, files.contains(where: { $0.path.contains("/") })
         else { return planParts(files, maxBytes: maxBytes) }
         let top = files.filter { !$0.path.contains("/") }
-        let common = top.filter { $0.path == "scan.json" || $0.path == "README.txt" || $0.path.hasSuffix(".jsonl") }
+        // TrueDepth has no mesh. Repeat calibration and the entire trajectory in every frame part.
+        let common = top.filter { $0.path == "scan.json" || $0.path == "README.txt" ||
+                                  $0.path == "calibration.json" || $0.path.hasSuffix(".jsonl") }
         let budget = maxBytes - common.reduce(0) { $0 + $1.size + 200 }
         let groups = planParts(files.filter { $0.path.contains("/") }, maxBytes: budget)
-        return [top] + groups.map { common + $0 }
+        if lidar { return [top] + groups.map { common + $0 } }
+        return groups.enumerated().map { index, group in (index == 0 ? top : common) + group }
     }
 
     /// Hard link immutable data only. Metadata in a staging folder must be a new file.
@@ -246,7 +249,7 @@ final class ScanStore: ObservableObject {
         }
     }
 
-    /// One untouched ZIP, a light export, a standalone base or a set of independently readable ZIPs.
+    /// One complete ZIP, a light export, a standalone base or a set of independently readable ZIPs.
     func makeZips(for record: ScanRecord, light: Bool, maxBytes: Int?, baseOnly: Bool = false) throws -> [URL] {
         let fm = FileManager.default
         let folder = record.folder.standardizedFileURL
@@ -257,13 +260,8 @@ final class ScanStore: ObservableObject {
         var finished = false
         defer { if !finished { try? fm.removeItem(at: output) } }
 
-        if !light && !baseOnly && maxBytes == nil {
-            let destination = output.appendingPathComponent(baseName + ".zip")
-            try Self.zip(folder: folder, to: destination)
-            finished = true
-            return [destination]
-        }
-
+        let exportID = UUID()
+        let kind: ExportManifest.Kind = baseOnly ? .base : (light ? .light : .complete)
         let files = try Self.exportFiles(for: record, light: light)
         let lidar = record.metadata.mode == .lidarMesh
         let parts: [[ExportFile]]
@@ -275,9 +273,27 @@ final class ScanStore: ObservableObject {
             parts = [files]
         }
         let hasBase = lidar && (baseOnly || parts.count > 1)
-        if hasBase && !files.contains(where: { $0.path == "mesh.obj" && $0.size > 0 }) {
+        if hasBase && (record.metadata.stats["faces"] == 0 || !files.contains(where: { $0.path == "mesh.obj" && $0.size > 0 })) {
             throw ExportError.missingMesh
         }
+
+        // All ZIPs from one request share an identical scan.json and README. Inventory is part-specific.
+        var metadata = record.metadata
+        metadata.formatVersion = ScanMetadata.currentVersion
+        metadata.files.removeAll { ["export/", "base/", "base.jsonl", "PARTS.txt", "LIGHT_EXPORT.txt"].contains($0.path) }
+        if light { metadata.files.removeAll { $0.path == "keyframes/" } }
+        metadata.files.append(ScanFile(path: "export/", description: "Part manifests. Check these for available files and missing parts."))
+        if hasBase {
+            metadata.files.append(ScanFile(path: "base.jsonl", description: "Preview poses, calibrated to the included JPEGs. Use sourceImage to match originals."))
+            metadata.files.append(ScanFile(path: "base/", description: "Reduced JPEGs. Binary depth and confidence retain their original paths."))
+        }
+        if light {
+            metadata.files.append(ScanFile(path: "LIGHT_EXPORT.txt", description: "Intentional omissions in a light export."))
+        }
+        if parts.count > 1 {
+            metadata.files.append(ScanFile(path: "PARTS.txt", description: "How to combine this set of ZIPs."))
+        }
+        let readme = hasBase ? ScanReadme.base : ScanReadme.text(for: metadata.mode)
         var urls: [URL] = []
         for (index, entries) in parts.enumerated() {
             let number = index + 1
@@ -292,18 +308,11 @@ final class ScanStore: ObservableObject {
             while true {
                 try fm.createDirectory(at: root, withIntermediateDirectories: true)
                 for file in entries {
-                    if hasBase && (file.path == "scan.json" || file.path == "README.txt") { continue }
+                    if file.path == "scan.json" || file.path == "README.txt" { continue }
                     try Self.stage(file.path, from: folder, to: root)
                 }
-                if hasBase {
-                    var metadata = record.metadata
-                    metadata.formatVersion = ScanMetadata.baseExportVersion
-                    if light { metadata.files.removeAll { $0.path == "keyframes/" } }
-                    metadata.files.append(ScanFile(path: "base.jsonl", description: "Posed previews in the base ZIP. Intrinsics match the resized JPEGs."))
-                    metadata.files.append(ScanFile(path: "base/", description: "Reduced colour images in the base ZIP. Binary depth and confidence use their original paths."))
-                    try write(metadata, to: root)
-                    try ScanReadme.base.write(to: root.appendingPathComponent("README.txt"), atomically: true, encoding: .utf8)
-                }
+                try write(metadata, to: root)
+                try readme.write(to: root.appendingPathComponent("README.txt"), atomically: true, encoding: .utf8)
                 if light {
                     try "Light export. The original keyframes/ folder is omitted. frames.jsonl retains the camera poses.\n"
                         .write(to: root.appendingPathComponent("LIGHT_EXPORT.txt"), atomically: true, encoding: .utf8)
@@ -313,7 +322,7 @@ final class ScanStore: ObservableObject {
                         ? "Part 1 (-base.zip) works alone. Later parts contain originals and pose lists. Matching binary files are identical."
                         : "Part 1 contains the metadata. Files from the same frame are kept together."
                     let note = """
-                        RawScan export of \(name), part \(number) of \(parts.count).
+                        RawScan export of \(name), \(parts.count) parts. Read export/part-NNNN.json for this part number and file list.
                         \(instructions)
                         For the full \(light ? "light " : "")export, merge the contents of all parts into the same scan folder.
 
@@ -326,6 +335,8 @@ final class ScanStore: ObservableObject {
                     samples = try LiDARBase.write(from: folder, to: root, light: light, limit: limit)
                     guard samples > 0 else { throw ExportError.noSamples }
                 }
+                try ExportManifest.write(in: root, metadata: record.metadata, exportID: exportID, kind: kind,
+                                         number: number, count: parts.count, isBase: isBase)
                 try Self.zip(folder: root, to: destination)
                 guard let maxBytes else { break }
                 let attributes = try fm.attributesOfItem(atPath: destination.path)

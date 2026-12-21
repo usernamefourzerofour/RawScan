@@ -18,13 +18,15 @@ enum CaptureIO {
 
     /// Copies a single-plane pixel buffer row by row (dropping row padding) into tightly packed bytes.
     static func packedBytes(of pixelBuffer: CVPixelBuffer, bytesPerPixel: Int) -> Data {
-        CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
+        guard bytesPerPixel > 0, !CVPixelBufferIsPlanar(pixelBuffer),
+              CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly) == kCVReturnSuccess else { return Data() }
         defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
         let width = CVPixelBufferGetWidth(pixelBuffer)
         let height = CVPixelBufferGetHeight(pixelBuffer)
         let bytesPerRow = CVPixelBufferGetBytesPerRow(pixelBuffer)
         guard let base = CVPixelBufferGetBaseAddress(pixelBuffer) else { return Data() }
         let rowBytes = width * bytesPerPixel
+        guard rowBytes > 0, rowBytes <= bytesPerRow, height > 0 else { return Data() }
         var data = Data(count: rowBytes * height)
         data.withUnsafeMutableBytes { (out: UnsafeMutableRawBufferPointer) in
             guard let outBase = out.baseAddress else { return }
@@ -50,30 +52,60 @@ enum CaptureIO {
     }
 }
 
-/// Appends one JSON object per line to a file on a serial background queue.
+/// A JSONL row commits a frame. All writers and associated payloads are confined to the same serial queue.
 final class JSONLinesWriter {
-    private let handle: FileHandle?
+    private let handle: FileHandle
     private let queue: DispatchQueue
     private let encoder: JSONEncoder
+    private(set) var count = 0
+    private var rollbackError: Error?
 
-    init(url: URL, queue: DispatchQueue) {
-        FileManager.default.createFile(atPath: url.path, contents: nil)
-        handle = try? FileHandle(forWritingTo: url)
+    init(url: URL, queue: DispatchQueue) throws {
+        try Data().write(to: url, options: .withoutOverwriting)
+        handle = try FileHandle(forWritingTo: url)
         self.queue = queue
         encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
     }
 
-    func append<T: Encodable>(_ value: T) {
-        queue.async { [handle, encoder] in
-            guard let handle, var data = try? encoder.encode(value) else { return }
-            data.append(0x0A)
-            handle.write(data)
+    /// Enqueue once on the caller's IO queue. Appending must not schedule a second asynchronous write
+    /// that might still be pending when the recording ends.
+    func appendOnQueue<T: Encodable>(_ value: T, files: [(URL, Data)] = []) throws {
+        dispatchPrecondition(condition: .onQueue(queue))
+        if let rollbackError { throw rollbackError }
+        var line = try encoder.encode(value)
+        line.append(0x0A)
+        let offset = try handle.offset()
+        var written: [URL] = []
+        do {
+            for (url, bytes) in files {
+                guard !bytes.isEmpty else { throw CocoaError(.fileWriteUnknown) }
+                guard !FileManager.default.fileExists(atPath: url.path) else { throw CocoaError(.fileWriteFileExists) }
+                try bytes.write(to: url, options: .atomic)
+                written.append(url)
+            }
+            do {
+                try handle.write(contentsOf: line)
+            } catch {
+                // ENOSPC can leave half a line. Never append to or finish an unrecoverable stream.
+                do {
+                    try handle.truncate(atOffset: offset)
+                    try handle.seek(toOffset: offset)
+                } catch {
+                    rollbackError = error
+                }
+                throw error
+            }
+            count += 1
+        } catch {
+            for url in written { try? FileManager.default.removeItem(at: url) }
+            throw error
         }
     }
 
-    /// Closes the file after all queued writes.
-    func close() {
-        queue.sync { try? handle?.close() }
+    func closeOnQueue() throws {
+        dispatchPrecondition(condition: .onQueue(queue))
+        try handle.close()
+        if let rollbackError { throw rollbackError }
     }
 }
