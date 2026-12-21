@@ -105,7 +105,7 @@ final class LiDARMeshSession: NSObject, ObservableObject, ARSessionDelegate {
     // Full-resolution photos. Taken automatically at `photoRate` while the phone moves slowly and has
     // moved or turned since the last photo, or by hand with `takePhoto()`. Only one capture runs at a time.
     private var photosWriter: JSONLinesWriter?
-    /// Draws the live mesh: a grey net, lime where it is already in a photo.
+    /// Draws the live mesh: a magenta net, lime where it is already in a photo.
     private var coverage: PhotoCoverage!
     private var lastCoverageRefresh: TimeInterval = 0
     private var photoInFlight = false
@@ -243,7 +243,7 @@ final class LiDARMeshSession: NSObject, ObservableObject, ARSessionDelegate {
         let anchors = frame.anchors.reduce(0) { $0 + ($1 is ARMeshAnchor ? 1 : 0) }
         if anchors != meshAnchorCount { meshAnchorCount = anchors }
         sendWatchPreview(frame)
-        // The live mesh is drawn by `coverage` (grey, lime where photographed), also without photos.
+        // The live mesh is drawn by `coverage` (magenta, lime where photographed), also without photos.
         if state == .recording, frame.timestamp - lastCoverageRefresh >= 0.5 {
             lastCoverageRefresh = frame.timestamp
             coverage.refresh()

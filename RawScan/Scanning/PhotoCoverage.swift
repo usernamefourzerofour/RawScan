@@ -1,9 +1,10 @@
 import Foundation
 import ARKit
 import RealityKit
+import SwiftUI
 import simd
 
-/// Draws the live LiDAR mesh as a grey net, and the parts seen by at least one full-resolution photo as a lime
+/// Draws the live LiDAR mesh as a magenta net, and the parts seen by at least one full-resolution photo as a lime
 /// net with a light lime fill, so the user can see where photos are still missing. Replaces RealityKit's
 /// distance-coloured debug mesh. Display only: nothing is saved and the mesh itself is not changed.
 ///
@@ -44,9 +45,10 @@ final class PhotoCoverage {
     private var mainGeneration = 0
     private let root = AnchorEntity(world: matrix_identity_float4x4)
     private var entities: [UUID: ModelEntity] = [:]
-    /// Per-face material indices in the descriptors: 0 grey net, 1 lime net, 2 lime fill.
+    /// Per-face material indices in the descriptors: 0 magenta net, 1 lime net, 2 lime fill.
     private let materials: [UnlitMaterial] = {
-        let lime = UIColor(red: 0xC6 / 255, green: 0xF4 / 255, blue: 0x32 / 255, alpha: 1)
+        let lime = UIColor(Theme.accent)
+        let magenta = UIColor(Theme.uncovered)
         func make(_ color: UIColor, opacity: Float, lines: Bool) -> UnlitMaterial {
             var material = UnlitMaterial(color: color)
             material.blending = .transparent(opacity: .init(floatLiteral: opacity))
@@ -58,7 +60,7 @@ final class PhotoCoverage {
         // A net needs iOS 18 (line fill mode); iOS 17 draws faint surfaces instead.
         let netOpacity: Float
         if #available(iOS 18.0, *) { netOpacity = 1 } else { netOpacity = 0.25 }
-        return [make(.white, opacity: 0.35 * netOpacity, lines: true),
+        return [make(magenta, opacity: 0.6 * netOpacity, lines: true),
                 make(lime, opacity: 0.95 * netOpacity, lines: true),
                 make(lime, opacity: 0.22, lines: false)]
     }()
