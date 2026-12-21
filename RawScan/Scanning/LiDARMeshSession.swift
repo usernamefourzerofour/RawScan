@@ -20,9 +20,19 @@ enum PhotoRate: String, CaseIterable, Identifiable {
     var caption: String {
         switch self {
         case .manual: String(localized: "Only when you tap the camera.")
-        case .few: String(localized: "About every 2 seconds, about 2.5 MB a second.")
-        case .normal: String(localized: "About every second, about 5 MB a second.")
-        case .many: String(localized: "About twice a second, about 10 MB a second.")
+        case .few: String(localized: "About every 2 seconds.")
+        case .normal: String(localized: "About every second.")
+        case .many: String(localized: "About twice a second.")
+        }
+    }
+
+    /// Automatic photos per second, roughly, for the size estimate.
+    var photosPerSecond: Double {
+        switch self {
+        case .manual: 0
+        case .few: 0.5
+        case .normal: 1
+        case .many: 2
         }
     }
 
@@ -34,6 +44,31 @@ enum PhotoRate: String, CaseIterable, Identifiable {
         case .few: return (1.8, 0.15, 10 * .pi / 180)
         case .normal: return (0.8, 0.08, 6 * .pi / 180)
         case .many: return (0.4, 0.04, 3 * .pi / 180)
+        }
+    }
+}
+
+/// The resolution of LiDAR mode's photos. Both are taken by the camera at that size; nothing is scaled.
+enum PhotoResolution: String, CaseIterable, Identifiable {
+    /// ARKit high-resolution frame capture (12 MP on current iPhones).
+    case full
+    /// The camera stream ARKit tracks with (1920×1440): smaller files, no switch to high-resolution capture.
+    case stream
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .full: String(localized: "12 MP")
+        case .stream: String(localized: "2 MP")
+        }
+    }
+
+    /// Rough JPEG size of one photo, for the size estimate.
+    var megabytesPerPhoto: Double {
+        switch self {
+        case .full: 5
+        case .stream: 1
         }
     }
 }
@@ -59,6 +94,7 @@ final class LiDARMeshSession: NSObject, ObservableObject, ARSessionDelegate {
     var captureKeyframes = true
     var keyframeInterval: TimeInterval = 1.0
     var photoRate: PhotoRate = .normal
+    var photoResolution: PhotoResolution = .full
 
     private let folder: URL
     private let ioQueue = DispatchQueue(label: "rawscan.lidar.io")
@@ -130,7 +166,7 @@ final class LiDARMeshSession: NSObject, ObservableObject, ARSessionDelegate {
         }
         guard meshing else { return configuration }
         // The video format Apple recommends for full-resolution photos during the session.
-        if captureKeyframes,
+        if captureKeyframes, photoResolution == .full,
            let format = ARWorldTrackingConfiguration.recommendedVideoFormatForHighResolutionFrameCapturing {
             configuration.videoFormat = format
         }
@@ -322,8 +358,14 @@ final class LiDARMeshSession: NSObject, ObservableObject, ARSessionDelegate {
     private func capturePhoto(trigger: String) {
         guard state == .recording, photosWriter != nil, !photoInFlight else { return }
         photoInFlight = true
-        arView.session.captureHighResolutionFrame { [weak self] frame, _ in
-            DispatchQueue.main.async { self?.savePhoto(frame, trigger: trigger) }
+        switch photoResolution {
+        case .full:
+            arView.session.captureHighResolutionFrame { [weak self] frame, _ in
+                DispatchQueue.main.async { self?.savePhoto(frame, trigger: trigger) }
+            }
+        case .stream:
+            // The current camera frame as it is; savePhoto copies what it needs right away.
+            savePhoto(arView.session.currentFrame, trigger: trigger)
         }
     }
 

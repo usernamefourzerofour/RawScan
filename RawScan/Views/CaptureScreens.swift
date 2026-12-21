@@ -13,6 +13,7 @@ struct LiDARCaptureScreen: View {
     let onError: (String) -> Void
     @AppStorage("lidarSaveKeyframes") private var saveKeyframes = true
     @AppStorage("lidarPhotoRate") private var photoRate: PhotoRate = .normal
+    @AppStorage("lidarPhotoResolution") private var photoResolution: PhotoResolution = .full
     @State private var showSettings = false
     @State private var recordStart: Date?
     @State private var photoFlash = false
@@ -115,7 +116,8 @@ struct LiDARCaptureScreen: View {
         }
         .onChange(of: watchState) { WatchLink.shared.send(state: watchState) }
         .sheet(isPresented: $showSettings) {
-            LiDARSettingsSheet(saveKeyframes: $saveKeyframes, photoRate: $photoRate)
+            LiDARSettingsSheet(saveKeyframes: $saveKeyframes, photoRate: $photoRate,
+                               photoResolution: $photoResolution)
         }
         .onChange(of: session.photoCount) { _, count in
             guard count > 0 else { return }
@@ -139,6 +141,7 @@ struct LiDARCaptureScreen: View {
     private func startRecording() {
         session.captureKeyframes = saveKeyframes
         session.photoRate = photoRate
+        session.photoResolution = photoResolution
         torch.markRecordingStart()
         recordStart = Date()
         session.record()
@@ -222,6 +225,7 @@ struct CaptureSettingsSheet<Content: View>: View {
 struct LiDARSettingsSheet: View {
     @Binding var saveKeyframes: Bool
     @Binding var photoRate: PhotoRate
+    @Binding var photoResolution: PhotoResolution
 
     var body: some View {
         CaptureSettingsSheet {
@@ -234,17 +238,27 @@ struct LiDARSettingsSheet: View {
             }
             if saveKeyframes {
                 Section {
-                    Picker("Photo settings", selection: $photoRate) {
+                    Picker("How often", selection: $photoRate) {
                         ForEach(PhotoRate.allCases) { Text($0.label).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    Picker("Resolution", selection: $photoResolution) {
+                        ForEach(PhotoResolution.allCases) { Text($0.label).tag($0) }
                     }
                     .pickerStyle(.segmented)
                 } header: {
                     Text("Photo settings")
                 } footer: {
-                    Text(photoRate.caption)
+                    Text(photoFooter)
                 }
             }
         }
+    }
+
+    private var photoFooter: String {
+        let megabytes = Int((photoRate.photosPerSecond * photoResolution.megabytesPerPhoto).rounded())
+        guard megabytes > 0 else { return photoRate.caption }
+        return photoRate.caption + " " + String(localized: "About \(megabytes) MB a second.")
     }
 }
 

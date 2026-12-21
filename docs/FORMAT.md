@@ -98,7 +98,9 @@ keyframes/depth_NNNNNN.bin      LiDAR depth map (Float32, meters), lower resolut
 keyframes/confidence_NNNNNN.bin LiDAR confidence, UInt8 per pixel: 0 low, 1 medium, 2 high.
 
 photos.jsonl (only if full-resolution photos were taken)
-  Sharp photos at the camera's full resolution (ARKit high-resolution frame capture), taken
+  Sharp photos with pose. The user picks the resolution: the camera's full resolution (ARKit
+  high-resolution frame capture, 12 MP on current iPhones) or the camera stream ARKit tracks with
+  (1920x1440). imageWidth/imageHeight give the size; nothing is scaled. Taken
   automatically while the phone moved slowly and had moved or turned since the last photo
   (the user picks how often: by hand only, about every 2 s, every second or twice a second),
   or by hand ("trigger" tells which).
